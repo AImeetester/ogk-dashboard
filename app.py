@@ -1,6 +1,6 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
-# Bước B4–B5: tài khoản phụ huynh, danh sách và tạo hồ sơ trẻ
+# Bước B4–B5: tài khoản phụ huynh, danh sách, tạo và sửa hồ sơ trẻ
 # Khớp Tài liệu tích hợp API v2 + openapi.yaml (Contract Pack v1.3.8)
 
 import http.cookiejar
@@ -45,6 +45,8 @@ THONG_BAO = {
     "da_doi_mat_khau": "Đã đổi mật khẩu.",
     "da_luu": "Đã lưu.",
     "da_them_con": "Đã tạo hồ sơ trẻ.",
+    "da_sua_con": "Đã lưu hồ sơ trẻ.",
+    "khong_thay_con": "Không tìm thấy hồ sơ này.",
 }
 
 NHOM_TUOI = {
@@ -555,6 +557,103 @@ def them_con(
             return trang_them_con(request, khoa, gia_tri, loi_o=loi_o)
     return trang_them_con(request, str(uuid.uuid4()), gia_tri,
                           thong_bao=f"Không tạo được hồ sơ ({code}).")
+
+
+# ---- Sửa hồ sơ trẻ (B5b): optimistic locking bằng version ----
+
+def ma_hop_le(chuoi):
+    """child_id phải là UUID trước khi ghép vào đường dẫn API."""
+    try:
+        return str(uuid.UUID(chuoi))
+    except ValueError:
+        return None
+
+
+def trang_sua_con(request, con, gia_tri=None, thong_bao=None, loi_o=None):
+    # gia_tri: điều phụ huynh đang nhập; mặc định lấy từ hồ sơ trên server
+    gia_tri = gia_tri or {k: con.get(k) for k in ("display_name", "age_band", "time_zone")}
+    return templates.TemplateResponse(
+        request, "con_sua.html",
+        {"con": con, "gia_tri": gia_tri, "thong_bao": thong_bao, "loi_o": loi_o or {},
+         "nhom_tuoi": NHOM_TUOI, "mui_gio": MUI_GIO},
+    )
+
+
+def lay_con(request, child_id):
+    """GET /children/{id}. Trả về dict hồ sơ; không có thì chuyển về danh sách."""
+    tra_ve = goi_api_dang_nhap(request, "GET", f"/children/{child_id}")
+    if tra_ve.status_code == 404:
+        # Hồ sơ không có hoặc của hộ khác: server trả 404 như nhau (không lộ là có tồn tại)
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if tra_ve.status_code != 200:
+        return None, tra_ve
+    return tra_ve.json(), tra_ve
+
+
+@app.get("/con/{child_id}/sua")
+def form_sua_con(request: Request, child_id: str):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+    return trang_sua_con(request, con)
+
+
+@app.post("/con/{child_id}/sua")
+def sua_con(
+    request: Request,
+    child_id: str,
+    display_name: str = Form(""),
+    age_band: str = Form(""),
+    time_zone: str = Form(""),
+    version: int = Form(0),
+):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    gia_tri = {"display_name": display_name.strip(), "age_band": age_band,
+               "time_zone": time_zone}
+
+    loi_o = {}
+    if not 1 <= len(gia_tri["display_name"]) <= 64:
+        loi_o["display_name"] = LOI_THEO_O["display_name"]
+    if gia_tri["age_band"] not in NHOM_TUOI:
+        loi_o["age_band"] = LOI_THEO_O["age_band"]
+    if not gia_tri["time_zone"]:   # hồ sơ cũ có thể có múi giờ ngoài danh sách: để server kiểm tra
+        loi_o["time_zone"] = LOI_THEO_O["time_zone"]
+    if loi_o:
+        # Giữ version phụ huynh đang sửa (chưa gửi gì lên server)
+        con = {"id": child_id, "version": version, **gia_tri}
+        return trang_sua_con(request, con, gia_tri, loi_o=loi_o)
+
+    # Gửi kèm version đang hiển thị: server chỉ lưu nếu hồ sơ chưa bị ai sửa từ lúc đó
+    tra_ve = goi_api_dang_nhap(request, "PATCH", f"/children/{child_id}",
+                               json={**gia_tri, "version": version})
+
+    if tra_ve.status_code == 200:
+        return RedirectResponse("/con?ly_do=da_sua_con", status_code=303)
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if tra_ve.status_code == 409 and ma_loi(tra_ve) == "VERSION_CONFLICT":
+        # Có người sửa trước: KHÔNG ghi đè. Tải lại bản mới nhất để phụ huynh xem rồi sửa lại.
+        con, tra_ve_moi = lay_con(request, child_id)
+        if con is None:
+            return trang_loi(request, tra_ve_moi)
+        return trang_sua_con(
+            request, con,
+            thong_bao="Hồ sơ vừa được thay đổi ở nơi khác. Đây là bản mới nhất, "
+                      "bạn kiểm tra lại rồi lưu lần nữa.",
+        )
+    if tra_ve.status_code == 422:
+        loi_o = loi_tung_o(tra_ve)
+        if loi_o:
+            con = {"id": child_id, "version": version, **gia_tri}
+            return trang_sua_con(request, con, gia_tri, loi_o=loi_o)
+    return trang_loi(request, tra_ve)
 
 
 if __name__ == "__main__":

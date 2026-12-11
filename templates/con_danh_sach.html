@@ -21,6 +21,7 @@
       <span>Thiết bị:
         {% if con.get("device_count") is not none %}{{ con.device_count }}{% else %}Chưa có dữ liệu{% endif %}
       </span>
+      <a href="/con/{{ con.id }}/sua">Sửa</a>
     </li>
     {% endfor %}
   </ul>

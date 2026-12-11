@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Sửa hồ sơ trẻ{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<form class="hop" method="post" action="/con/{{ con.id }}/sua">
+  <h1>Sửa hồ sơ trẻ</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <!-- version của bản đang hiển thị: server dùng để biết có ai sửa trước không -->
+  <input type="hidden" name="version" value="{{ con.version }}">
+
+  <label for="display_name">Tên (1–64 ký tự)</label>
+  <input id="display_name" name="display_name" value="{{ gia_tri.display_name or '' }}" maxlength="64"
+         {% if loi_o.display_name %}class="o-loi"{% endif %}>
+  {% if loi_o.display_name %}<p class="loi-o">{{ loi_o.display_name }}</p>{% endif %}
+
+  <label for="age_band">Nhóm tuổi</label>
+  <select id="age_band" name="age_band" {% if loi_o.age_band %}class="o-loi"{% endif %}>
+    {% for ma, ten in nhom_tuoi.items() %}
+    <option value="{{ ma }}" {% if gia_tri.age_band == ma %}selected{% endif %}>{{ ten }}</option>
+    {% endfor %}
+  </select>
+  {% if loi_o.age_band %}<p class="loi-o">{{ loi_o.age_band }}</p>{% endif %}
+
+  <label for="time_zone">Múi giờ</label>
+  <select id="time_zone" name="time_zone" {% if loi_o.time_zone %}class="o-loi"{% endif %}>
+    {% if gia_tri.time_zone not in mui_gio %}
+    <!-- Múi giờ cũ không có trong danh sách: vẫn hiện để không tự đổi mất -->
+    <option value="{{ gia_tri.time_zone }}" selected>{{ gia_tri.time_zone }}</option>
+    {% endif %}
+    {% for ma, ten in mui_gio.items() %}
+    <option value="{{ ma }}" {% if gia_tri.time_zone == ma %}selected{% endif %}>{{ ten }}</option>
+    {% endfor %}
+  </select>
+  {% if loi_o.time_zone %}<p class="loi-o">{{ loi_o.time_zone }}</p>{% endif %}
+
+  <button type="submit">Lưu</button>
+</form>
+{% endblock %}

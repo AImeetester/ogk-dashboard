@@ -321,6 +321,66 @@ def tao_con(request: Request, du_lieu: dict = Body(...)):
     return JSONResponse(status_code=201, content=con)
 
 
+def tim_con(email, child_id):
+    for con in cac_con.get(email, []):
+        if con["id"] == child_id:
+            return con
+    return None
+
+
+@app.get("/api/v1/children/{child_id}")
+def xem_con(request: Request, child_id: str):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    con = tim_con(phien["email"], child_id)
+    if con is None:
+        # Không có hoặc thuộc hộ khác: trả 404 giống hệt nhau
+        return loi(404, "NOT_FOUND", "Resource not found")
+    return con
+
+
+@app.patch("/api/v1/children/{child_id}")
+def sua_con(request: Request, child_id: str, du_lieu: dict = Body(...)):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    con = tim_con(phien["email"], child_id)
+    if con is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+
+    chi_tiet = [{"field": k, "issue": "UNKNOWN_FIELD"} for k in du_lieu
+                if k not in ("display_name", "age_band", "time_zone", "version")]
+    if "version" not in du_lieu:
+        chi_tiet.append({"field": "version", "issue": "REQUIRED"})
+    if "display_name" in du_lieu and not 1 <= len(str(du_lieu["display_name"]).strip()) <= 64:
+        chi_tiet.append({"field": "display_name", "issue": "LENGTH"})
+    if "age_band" in du_lieu and du_lieu["age_band"] not in NHOM_TUOI:
+        chi_tiet.append({"field": "age_band", "issue": "INVALID_ENUM"})
+    if "time_zone" in du_lieu and du_lieu["time_zone"] not in MUI_GIO:
+        chi_tiet.append({"field": "time_zone", "issue": "UNKNOWN_TIME_ZONE"})
+    if chi_tiet:
+        return loi_422(chi_tiet)
+
+    if du_lieu["version"] != con["version"]:
+        ghi_log(request, f"sửa {con['display_name']}: version {du_lieu['version']} cũ "
+                         f"(hiện tại {con['version']}) -> 409, không đổi gì")
+        tra_ve = loi(409, "VERSION_CONFLICT", "Resource was modified")
+        noi_dung = json.loads(tra_ve.body)
+        noi_dung["error"]["details"] = [{"field": "version",
+                                         "context": {"current_version": con["version"]}}]
+        return JSONResponse(status_code=409, content=noi_dung)
+
+    for k in ("display_name", "age_band", "time_zone"):
+        if k in du_lieu:
+            con[k] = str(du_lieu[k]).strip() if k == "display_name" else du_lieu[k]
+    con["version"] += 1
+    ghi_log(request, f"sửa {con['display_name']} -> version {con['version']}")
+    return con
+
+
 # ---- Đường dẫn chỉ để test, server thật KHÔNG có ----
 
 @app.get("/test/het-phien")
