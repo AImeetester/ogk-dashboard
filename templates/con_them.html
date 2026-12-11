@@ -15,31 +15,31 @@
   <!-- Khóa chống tạo trùng: gửi lại form này thì vẫn là khóa cũ -->
   <input type="hidden" name="idempotency_key" value="{{ khoa }}">
 
-  <label for="name">Tên (1–64 ký tự)</label>
-  <input id="name" name="name" value="{{ gia_tri.name or '' }}" maxlength="64"
-         {% if loi_o.name %}class="o-loi"{% endif %}>
-  {% if loi_o.name %}<p class="loi-o">{{ loi_o.name }}</p>{% endif %}
+  <label for="display_name">Tên (1–64 ký tự)</label>
+  <input id="display_name" name="display_name" value="{{ gia_tri.display_name or '' }}" maxlength="64"
+         {% if loi_o.display_name %}class="o-loi"{% endif %}>
+  {% if loi_o.display_name %}<p class="loi-o">{{ loi_o.display_name }}</p>{% endif %}
 
-  <label for="age_group">Nhóm tuổi</label>
-  <select id="age_group" name="age_group" {% if loi_o.age_group %}class="o-loi"{% endif %}>
+  <label for="age_band">Nhóm tuổi</label>
+  <select id="age_band" name="age_band" {% if loi_o.age_band %}class="o-loi"{% endif %}>
     <option value="">-- Chọn --</option>
     {% for ma, ten in nhom_tuoi.items() %}
-    <option value="{{ ma }}" {% if gia_tri.age_group == ma %}selected{% endif %}>{{ ten }}</option>
+    <option value="{{ ma }}" {% if gia_tri.age_band == ma %}selected{% endif %}>{{ ten }}</option>
     {% endfor %}
   </select>
-  {% if loi_o.age_group %}<p class="loi-o">{{ loi_o.age_group }}</p>{% endif %}
+  {% if loi_o.age_band %}<p class="loi-o">{{ loi_o.age_band }}</p>{% endif %}
 
-  <label for="timezone">Múi giờ</label>
-  <input id="timezone" name="timezone" value="{{ gia_tri.timezone or '' }}"
-         {% if loi_o.timezone %}class="o-loi"{% endif %}>
-  {% if loi_o.timezone %}<p class="loi-o">{{ loi_o.timezone }}</p>{% endif %}
+  <label for="time_zone">Múi giờ</label>
+  <input id="time_zone" name="time_zone" value="{{ gia_tri.time_zone or '' }}"
+         {% if loi_o.time_zone %}class="o-loi"{% endif %}>
+  {% if loi_o.time_zone %}<p class="loi-o">{{ loi_o.time_zone }}</p>{% endif %}
 
   <button type="submit">Tạo hồ sơ</button>
 </form>
 
 <script>
   // Múi giờ mặc định = múi giờ của trình duyệt (chỉ điền khi ô đang trống)
-  const oMuiGio = document.getElementById("timezone");
+  const oMuiGio = document.getElementById("time_zone");
   if (!oMuiGio.value) {
     oMuiGio.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
   }

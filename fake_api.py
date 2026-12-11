@@ -1,7 +1,6 @@
 # API giả của ogk-server - CHỈ dùng khi phát triển Dashboard, không nộp như server thật
 # Người viết: Nguyễn Ngọc Phương Vy
-# Mô phỏng vài đường dẫn của Sang theo tài liệu API (05/12/2026).
-# Tên trường, mã lỗi và status code cần kiểm lại khi có openapi.yaml.
+# Mô phỏng vài đường dẫn của Sang theo Tài liệu tích hợp API v2 và openapi.yaml (v1.3.8).
 #
 # Chạy: python fake_api.py   (cổng 8002)
 # Tài khoản thử:
@@ -13,6 +12,8 @@ import base64
 import json
 import secrets
 import time
+import uuid
+from datetime import datetime, timedelta, timezone
 
 import uvicorn
 from fastapi import Body, FastAPI, Request
@@ -21,17 +22,19 @@ from fastapi.responses import JSONResponse, Response
 DIA_CHI = "127.0.0.1"
 CONG = 8002
 HET_HAN_GIAY = 30 * 60      # phiên hết hạn sau 30 phút không dùng
-SAI_TOI_DA = 5              # sai 5 lần liên tiếp...
-KHOA_GIAY = 30              # ...thì khóa đăng nhập 30 giây
+SAI_TOI_DA = 5              # sai 5 lần liên tiếp thì khóa TÀI KHOẢN...
+KHOA_TK_GIAY = 60           # ...server thật khóa 15 phút; API giả để 60 giây cho dễ test
+IP_TOI_DA = 20              # mỗi IP tối đa 20 lần đăng nhập / 15 phút, vượt thì 429
+IP_CUA_SO_GIAY = 15 * 60
 
 TAI_KHOAN = {
-    "phuhuynh@test.vn": {"mat_khau": "matkhau-thu-123", "id": "p_001",
+    "phuhuynh@test.vn": {"mat_khau": "matkhau-thu-123", "id": str(uuid.uuid4()),
                          "display_name": "Phụ huynh Test", "role": "PARENT",
                          "must_change_password": False},
-    "moi@test.vn": {"mat_khau": "matkhau-tam-123", "id": "p_002",
+    "moi@test.vn": {"mat_khau": "matkhau-tam-123", "id": str(uuid.uuid4()),
                     "display_name": "Phụ huynh Mới", "role": "PARENT",
                     "must_change_password": True},
-    "admin@test.vn": {"mat_khau": "matkhau-admin-123", "id": "a_001",
+    "admin@test.vn": {"mat_khau": "matkhau-admin-123", "id": str(uuid.uuid4()),
                       "display_name": "Quản trị", "role": "ADMIN",
                       "must_change_password": False},
 }
@@ -42,24 +45,34 @@ NHOM_TUOI = {"UNDER_6", "AGE_6_11", "AGE_12_14", "AGE_15_17"}
 MUI_GIO = {"Asia/Ho_Chi_Minh", "Asia/Saigon", "Asia/Bangkok", "Asia/Singapore",
            "Asia/Tokyo", "Europe/London", "America/New_York", "UTC"}
 
+def bay_gio():
+    """Thời gian RFC 3339, giờ UTC (đúng định dạng của server)."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def tao_ho_so(ten, nhom_tuoi, so_thiet_bi=0):
+    con = {"id": str(uuid.uuid4()), "display_name": ten, "age_band": nhom_tuoi,
+           "time_zone": "Asia/Ho_Chi_Minh", "version": 1, "created_at": bay_gio()}
+    if so_thiet_bi is not None:
+        con["device_count"] = so_thiet_bi
+    return con
+
+
 # Hồ sơ trẻ theo từng phụ huynh. Bé Dũng cố ý không có device_count (để test).
 cac_con = {
     "phuhuynh@test.vn": [
-        {"id": "c_001", "name": "An", "age_group": "AGE_6_11",
-         "timezone": "Asia/Ho_Chi_Minh", "version": 1, "device_count": 1},
-        {"id": "c_002", "name": "Bình", "age_group": "AGE_12_14",
-         "timezone": "Asia/Ho_Chi_Minh", "version": 1, "device_count": 2},
-        {"id": "c_003", "name": "Chi", "age_group": "UNDER_6",
-         "timezone": "Asia/Ho_Chi_Minh", "version": 1, "device_count": 0},
-        {"id": "c_004", "name": "Dũng", "age_group": "AGE_15_17",
-         "timezone": "Asia/Ho_Chi_Minh", "version": 1},
+        tao_ho_so("An", "AGE_6_11", 1),
+        tao_ho_so("Bình", "AGE_12_14", 2),
+        tao_ho_so("Chi", "UNDER_6", 0),
+        tao_ho_so("Dũng", "AGE_15_17", None),
     ],
 }
 khoa_da_dung = {}   # (email, Idempotency-Key) -> {"than": ..., "tra_ve": ...}
 cham_lan_sau = False
 
 cac_phien = {}      # ma_phien -> {"email", "csrf", "lan_cuoi"}
-dem_sai = {}        # IP -> {"so_lan", "khoa_den"}
+dem_sai = {}        # email -> {"so_lan", "khoa_den"}   (khóa theo tài khoản)
+lan_thu_ip = {}     # IP -> [thời điểm các lần thử]      (giới hạn theo IP)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -112,19 +125,30 @@ async def dang_nhap(request: Request):
     ip = ip_nguoi_dung(request)
     ghi_log(request, f"login {email}")
 
-    dem = dem_sai.setdefault(ip, {"so_lan": 0, "khoa_den": 0})
-    con_khoa = dem["khoa_den"] - time.monotonic()
-    if con_khoa > 0:
-        return loi(429, "RATE_LIMITED", "Too many attempts",
-                   headers={"Retry-After": str(int(con_khoa) + 1)})
+    # 1. Giới hạn theo IP: 20 lần / 15 phút, tính cả lần đúng -> 429 + Retry-After
+    bay_gio_giay = time.monotonic()
+    cac_lan = [t for t in lan_thu_ip.get(ip, []) if bay_gio_giay - t < IP_CUA_SO_GIAY]
+    if len(cac_lan) >= IP_TOI_DA:
+        lan_thu_ip[ip] = cac_lan
+        cho = int(IP_CUA_SO_GIAY - (bay_gio_giay - cac_lan[0])) + 1
+        return loi(429, "RATE_LIMITED", "Too many attempts", headers={"Retry-After": str(cho)})
+    cac_lan.append(bay_gio_giay)
+    lan_thu_ip[ip] = cac_lan
 
+    # 2. Khóa theo tài khoản: sai 5 lần liên tiếp -> khóa, kể cả khi sau đó nhập đúng.
+    #    Vẫn trả CÙNG lỗi 401 INVALID_CREDENTIALS (không lộ là tài khoản đang bị khóa).
     tk = TAI_KHOAN.get(email)
+    dem = dem_sai.setdefault(email, {"so_lan": 0, "khoa_den": 0})
+    if dem["khoa_den"] > bay_gio_giay:
+        return loi(401, "INVALID_CREDENTIALS", "Invalid email or password")
+
     # Sai email hay sai mật khẩu đều trả cùng một lỗi (chống dò tài khoản)
     if tk is None or not secrets.compare_digest(tk["mat_khau"], mat_khau):
         dem["so_lan"] += 1
         if dem["so_lan"] >= SAI_TOI_DA:
             dem["so_lan"] = 0
-            dem["khoa_den"] = time.monotonic() + KHOA_GIAY
+            dem["khoa_den"] = bay_gio_giay + KHOA_TK_GIAY
+            ghi_log(request, f"khóa tài khoản {email} {KHOA_TK_GIAY} giây")
         return loi(401, "INVALID_CREDENTIALS", "Invalid email or password")
 
     dem["so_lan"] = 0
@@ -132,9 +156,12 @@ async def dang_nhap(request: Request):
     csrf = secrets.token_urlsafe(32)
     cac_phien[ma] = {"email": email, "csrf": csrf, "lan_cuoi": time.monotonic()}
 
+    het_han = datetime.now(timezone.utc) + timedelta(hours=12)
     tra_ve = JSONResponse({
-        "csrf_token": csrf,
+        "user_id": tk["id"],
         "role": tk["role"],
+        "csrf_token": csrf,
+        "expires_at": het_han.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "must_change_password": tk["must_change_password"],
     })
     # Server thật có thêm Secure (chỉ gửi qua HTTPS); ở đây chạy http nên bỏ
@@ -149,8 +176,10 @@ def xem_phien(request: Request):
         return loi(401, phien, "Not authenticated")
     tk = TAI_KHOAN[phien["email"]]
     ghi_log(request, "lấy lại csrf_token")
-    return {"csrf_token": phien["csrf"], "role": tk["role"],
-            "must_change_password": tk["must_change_password"]}
+    # Route này cấp lại csrf_token mới
+    phien["csrf"] = secrets.token_urlsafe(32)
+    return {"user_id": tk["id"], "role": tk["role"], "csrf_token": phien["csrf"],
+            "expires_at": bay_gio(), "must_change_password": tk["must_change_password"]}
 
 
 @app.post("/api/v1/auth/password")
@@ -167,9 +196,9 @@ async def doi_mat_khau(request: Request):
     if not secrets.compare_digest(tk["mat_khau"], cu):
         return loi(401, "INVALID_CREDENTIALS", "Current password is incorrect")
     if moi == cu:
-        return loi(409, "PASSWORD_UNCHANGED", "New password must differ")
-    if not 10 <= len(moi) <= 128:
-        return loi(422, "VALIDATION_FAILED", "Password length 10-128")
+        return loi(422, "PASSWORD_UNCHANGED", "New password must differ")
+    if not 10 <= len(moi) <= 128 or moi.lower() == phien["email"]:
+        return loi_422([{"field": "new_password", "issue": "INVALID_PASSWORD"}])
     tk["mat_khau"] = moi
     tk["must_change_password"] = False
     ghi_log(request, f"đổi mật khẩu {phien['email']}")
@@ -258,25 +287,27 @@ def tao_con(request: Request, du_lieu: dict = Body(...)):
     da_dung = khoa_da_dung.get((phien["email"], khoa))
     if da_dung is not None:
         if da_dung["than"] != du_lieu:
-            return loi(409, "IDEMPOTENCY_KEY_REUSED", "Key reused with different body")
+            return loi(422, "IDEMPOTENCY_KEY_REUSED", "Key reused with different body")
         ghi_log(request, f"Idempotency-Key {khoa[:8]}… đã dùng: trả lại kết quả cũ, không tạo trùng")
-        return JSONResponse(status_code=201, content=da_dung["tra_ve"])
+        return JSONResponse(status_code=200, content=da_dung["tra_ve"],
+                            headers={"Idempotent-Replayed": "true"})
 
-    ten = str(du_lieu.get("name", "")).strip()
-    chi_tiet = []
+    # ChildCreate chỉ có đúng 3 trường; thừa trường nào là 422
+    chi_tiet = [{"field": k, "issue": "UNKNOWN_FIELD"} for k in du_lieu
+                if k not in ("display_name", "age_band", "time_zone")]
+    ten = str(du_lieu.get("display_name", "")).strip()
     if not 1 <= len(ten) <= 64:
-        chi_tiet.append({"field": "name", "issue": "length 1-64"})
-    if du_lieu.get("age_group") not in NHOM_TUOI:
-        chi_tiet.append({"field": "age_group", "issue": "invalid enum"})
-    if du_lieu.get("timezone") not in MUI_GIO:
-        chi_tiet.append({"field": "timezone", "issue": "unknown IANA timezone"})
+        chi_tiet.append({"field": "display_name", "issue": "LENGTH"})
+    if du_lieu.get("age_band") not in NHOM_TUOI:
+        chi_tiet.append({"field": "age_band", "issue": "INVALID_ENUM"})
+    if du_lieu.get("time_zone") not in MUI_GIO:
+        chi_tiet.append({"field": "time_zone", "issue": "UNKNOWN_TIME_ZONE"})
     if chi_tiet:
         return loi_422(chi_tiet)
 
     danh_sach = cac_con.setdefault(phien["email"], [])
-    con = {"id": f"c_{secrets.token_hex(3)}", "name": ten,
-           "age_group": du_lieu["age_group"], "timezone": du_lieu["timezone"],
-           "version": 1, "device_count": 0}
+    con = tao_ho_so(ten, du_lieu["age_band"], None)   # US1: có thể chưa có device_count
+    con["time_zone"] = du_lieu["time_zone"]
     danh_sach.append(con)
     khoa_da_dung[(phien["email"], khoa)] = {"than": du_lieu, "tra_ve": con}
     ghi_log(request, f"tạo hồ sơ {ten} (Idempotency-Key {khoa[:8]}…)")
@@ -310,6 +341,13 @@ def test_bat_doi_mat_khau():
     # Giả lập admin cấp lại mật khẩu tạm: phụ huynh Test phải đổi mật khẩu
     TAI_KHOAN["phuhuynh@test.vn"]["must_change_password"] = True
     return {"phuhuynh@test.vn": "phải đổi mật khẩu"}
+
+
+@app.get("/test/gioi-han-ip")
+def test_gioi_han_ip():
+    # Giả lập đã thử 20 lần trong 15 phút: lần đăng nhập kế tiếp nhận 429
+    lan_thu_ip["127.0.0.1"] = [time.monotonic() - IP_CUA_SO_GIAY + 30] * IP_TOI_DA
+    return {"127.0.0.1": "bị giới hạn khoảng 30 giây"}
 
 
 @app.get("/test/cham-lan-sau")

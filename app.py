@@ -1,6 +1,7 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
 # Bước B4–B5: tài khoản phụ huynh, danh sách và tạo hồ sơ trẻ
+# Khớp Tài liệu tích hợp API v2 + openapi.yaml (Contract Pack v1.3.8)
 
 import http.cookiejar
 import secrets
@@ -20,7 +21,7 @@ THU_MUC = Path(__file__).parent
 
 # Địa chỉ API: API giả khi phát triển, đổi sang staging khi có tài khoản test
 API_GOC = "http://127.0.0.1:8002/api/v1"
-# API_GOC = "https://178.128.88.191.sslip.io/api/v1"
+# API_GOC = "https://api.openguardkids.com/api/v1"   # địa chỉ sslip.io cũ đã ngừng (10/12)
 
 TEN_COOKIE = "ogk_dash"     # cookie riêng của Dashboard, KHÔNG phải cookie của Sang
 COOKIE_SECURE = False       # True khi chạy qua HTTPS
@@ -53,12 +54,12 @@ NHOM_TUOI = {
     "AGE_15_17": "15–17 tuổi",
 }
 
-# Lời nhắn cho lỗi 422 theo TÊN Ô (details[].field), không dùng message tiếng Anh của server
+# Lời nhắn cho lỗi 422 theo TÊN Ô (details[].field), không dùng message tiếng Anh của server.
+# Tên ô đúng theo openapi.yaml: display_name, age_band, time_zone
 LOI_THEO_O = {
-    "display_name": "Tên hiển thị phải dài 1–64 ký tự.",
-    "name": "Tên phải dài 1–64 ký tự.",
-    "age_group": "Hãy chọn nhóm tuổi.",
-    "timezone": "Múi giờ không hợp lệ (ví dụ: Asia/Ho_Chi_Minh).",
+    "display_name": "Tên phải dài 1–64 ký tự.",
+    "age_band": "Hãy chọn nhóm tuổi.",
+    "time_zone": "Múi giờ không hợp lệ (ví dụ: Asia/Ho_Chi_Minh).",
 }
 
 
@@ -185,18 +186,31 @@ def can_phu_huynh(request):
     return ma, phien
 
 
+def ma_yeu_cau(tra_ve):
+    """request_id: gửi kèm khi báo lỗi cho nhóm server."""
+    try:
+        return tra_ve.json()["error"].get("request_id")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def trang_loi(request, tra_ve):
     return templates.TemplateResponse(
-        request, "loi.html", {"thong_bao": f"Có lỗi từ máy chủ ({ma_loi(tra_ve)})."}
+        request, "loi.html",
+        {"thong_bao": f"Có lỗi từ máy chủ ({ma_loi(tra_ve)}).",
+         "request_id": ma_yeu_cau(tra_ve)},
     )
 
 
-def lam_moi_csrf(request, phien):
-    """Lấy csrf_token mới bằng GET /auth/session. Trả về True nếu được."""
+def lam_moi_phien(request, phien):
+    """GET /auth/session: lấy csrf_token mới và must_change_password hiện tại.
+    Trả về True nếu được."""
     tra_ve = goi_api(request, "GET", "/auth/session", phien)
     if tra_ve is None or tra_ve.status_code != 200:
         return False
-    phien["csrf"] = tra_ve.json()["csrf_token"]
+    du_lieu = tra_ve.json()
+    phien["csrf"] = du_lieu["csrf_token"]
+    phien["must_change_password"] = du_lieu.get("must_change_password", False)
     return True
 
 
@@ -213,12 +227,15 @@ def goi_api_dang_nhap(request, phuong_thuc, duong_dan, json=None, nen=False,
     if tra_ve is None:
         raise MatKetNoi()
 
-    # 403 CSRF_FAILED: lấy token mới rồi thử lại ĐÚNG MỘT lần
+    # 403 CSRF_FAILED: lấy token mới rồi thử lại ĐÚNG MỘT lần; vẫn lỗi thì về đăng nhập
     if tra_ve.status_code == 403 and ma_loi(tra_ve) == "CSRF_FAILED":
-        if lam_moi_csrf(request, phien):
+        if lam_moi_phien(request, phien):
             tra_ve = goi()
             if tra_ve is None:
                 raise MatKetNoi()
+        if tra_ve.status_code == 403 and ma_loi(tra_ve) == "CSRF_FAILED":
+            xoa_phien(ma)
+            raise CanChuyenTrang("/login?ly_do=het_phien")
 
     # 401: phiên hết hạn hoặc không còn (riêng sai mật khẩu hiện tại thì để trang tự xử lý)
     if tra_ve.status_code == 401 and ma_loi(tra_ve) != "INVALID_CREDENTIALS":
@@ -268,11 +285,17 @@ def nhan_form_dang_nhap(
         except ValueError:
             giay = 30
         return trang_dang_nhap(
-            request, f"Bạn thử sai quá nhiều lần. Chờ {giay} giây rồi thử lại.", email, giay
+            request, f"Có quá nhiều lần đăng nhập. Chờ {giay} giây rồi thử lại.", email, giay
         )
     if tra_ve.status_code != 200:
-        # Một câu chung cho sai email, sai mật khẩu, tài khoản bị khóa (chống dò tài khoản)
-        return trang_dang_nhap(request, "Email hoặc mật khẩu không đúng.", email)
+        # Một câu chung cho sai email, sai mật khẩu, tài khoản bị khóa (chống dò tài khoản).
+        # Server khóa tài khoản 15 phút sau 5 lần sai liên tiếp, nhưng vẫn trả cùng lỗi.
+        return trang_dang_nhap(
+            request,
+            "Email hoặc mật khẩu không đúng. Nếu bạn đã nhập sai nhiều lần, "
+            "hãy chờ 15 phút rồi thử lại.",
+            email,
+        )
 
     du_lieu = tra_ve.json()
     cookie_cua_sang = tra_ve.cookies.get("ogk_session")
@@ -344,7 +367,9 @@ def nhan_doi_mat_khau(
         json={"current_password": mat_khau_cu, "new_password": mat_khau_moi},
     )
     if tra_ve.status_code in (200, 204):
-        phien["must_change_password"] = False
+        # Tài liệu API: đổi xong gọi lại GET /auth/session để cập nhật must_change_password
+        if not lam_moi_phien(request, phien):
+            phien["must_change_password"] = False
         return RedirectResponse("/?ly_do=da_doi_mat_khau", status_code=303)
 
     code = ma_loi(tra_ve)
@@ -458,13 +483,15 @@ def form_them_con(request: Request):
 @app.post("/con/them")
 def them_con(
     request: Request,
-    name: str = Form(""),
-    age_group: str = Form(""),
-    timezone: str = Form(""),
+    display_name: str = Form(""),
+    age_band: str = Form(""),
+    time_zone: str = Form(""),
     idempotency_key: str = Form(""),
 ):
     can_phu_huynh(request)
-    gia_tri = {"name": name.strip(), "age_group": age_group, "timezone": timezone.strip()}
+    # Hồ sơ chỉ có đúng 3 trường này; gửi thêm trường khác server trả 422
+    gia_tri = {"display_name": display_name.strip(), "age_band": age_band,
+               "time_zone": time_zone.strip()}
 
     try:
         khoa = str(uuid.UUID(idempotency_key))
@@ -473,12 +500,12 @@ def them_con(
 
     # Kiểm tra trước ở Dashboard; server vẫn kiểm tra lại (lỗi 422)
     loi_o = {}
-    if not 1 <= len(gia_tri["name"]) <= 64:
-        loi_o["name"] = LOI_THEO_O["name"]
-    if gia_tri["age_group"] not in NHOM_TUOI:
-        loi_o["age_group"] = LOI_THEO_O["age_group"]
-    if not gia_tri["timezone"]:
-        loi_o["timezone"] = LOI_THEO_O["timezone"]
+    if not 1 <= len(gia_tri["display_name"]) <= 64:
+        loi_o["display_name"] = LOI_THEO_O["display_name"]
+    if gia_tri["age_band"] not in NHOM_TUOI:
+        loi_o["age_band"] = LOI_THEO_O["age_band"]
+    if not gia_tri["time_zone"]:
+        loi_o["time_zone"] = LOI_THEO_O["time_zone"]
     if loi_o:
         return trang_them_con(request, khoa, gia_tri, loi_o=loi_o)
 
@@ -493,12 +520,20 @@ def them_con(
                       "lần nữa: hệ thống sẽ không tạo trùng.",
         )
 
+    # 201 = vừa tạo; 200 = gửi lại cùng khóa, server trả hồ sơ đã tạo (Idempotent-Replayed)
     if tra_ve.status_code in (200, 201):
         return RedirectResponse("/con?ly_do=da_them_con", status_code=303)
+    code = ma_loi(tra_ve)
+    if code == "IDEMPOTENCY_KEY_REUSED":
+        # Cùng khóa mà nội dung đã sửa: coi như lần tạo mới, cấp khóa mới
+        return trang_them_con(request, str(uuid.uuid4()), gia_tri,
+                              thong_bao="Nội dung đã thay đổi. Bấm \"Tạo hồ sơ\" lần nữa để tạo.")
     if tra_ve.status_code == 422:
-        return trang_them_con(request, khoa, gia_tri, loi_o=loi_tung_o(tra_ve))
+        loi_o = loi_tung_o(tra_ve)
+        if loi_o:
+            return trang_them_con(request, khoa, gia_tri, loi_o=loi_o)
     return trang_them_con(request, str(uuid.uuid4()), gia_tri,
-                          thong_bao=f"Không tạo được hồ sơ ({ma_loi(tra_ve)}).")
+                          thong_bao=f"Không tạo được hồ sơ ({code}).")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,9 @@
 <div class="hop">
   <h1>Có lỗi</h1>
   <p class="thong-bao">{{ thong_bao }}</p>
+  {% if request_id %}
+  <p class="ghi-chu">Mã yêu cầu (gửi kèm khi báo lỗi): {{ request_id }}</p>
+  {% endif %}
   <p><a href="/">Thử lại</a></p>
 </div>
 {% endblock %}
