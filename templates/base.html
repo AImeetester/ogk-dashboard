@@ -11,5 +11,30 @@
   <main class="noi-dung">
     {% block noi_dung %}{% endblock %}
   </main>
+
+  <script>
+    // Câu nhắc khi điền form sai do trình duyệt tự hiện, mặc định theo ngôn ngữ của trình duyệt
+    // ("Please fill out this field"...). Đoạn này đổi sang tiếng Việt cho MỌI form của Dashboard.
+    // Ô nào cần câu riêng thì ghi trong thuộc tính data-loi-trong.
+    document.addEventListener("invalid", (su_kien) => {
+      const o = su_kien.target;
+      const v = o.validity;
+      if (v.valueMissing) {
+        o.setCustomValidity(o.dataset.loiTrong ||
+          (o.type === "checkbox" ? "Bạn cần tick vào ô này." : "Vui lòng điền ô này."));
+      } else if (v.typeMismatch && o.type === "email") {
+        o.setCustomValidity("Email chưa đúng dạng, ví dụ: ten@gmail.com.");
+      } else if (v.tooShort) {
+        o.setCustomValidity(`Cần ít nhất ${o.minLength} ký tự (đang có ${o.value.length}).`);
+      }
+    }, true);
+
+    // Người dùng sửa lại thì xóa câu nhắc cũ, để trình duyệt kiểm tra lại từ đầu
+    for (const ten_su_kien of ["input", "change"]) {
+      document.addEventListener(ten_su_kien, (su_kien) => {
+        if (su_kien.target.setCustomValidity) su_kien.target.setCustomValidity("");
+      }, true);
+    }
+  </script>
 </body>
 </html>

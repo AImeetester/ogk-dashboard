@@ -40,10 +40,9 @@
 
   <label class="o-tick">
     <!-- required: trình duyệt không cho gửi form khi chưa tick -->
-    <!-- oninvalid: thay câu nhắc tiếng Anh mặc định của trình duyệt bằng tiếng Việt -->
+    <!-- data-loi-trong: câu nhắc tiếng Việt khi chưa tick (xem đoạn script trong base.html) -->
     <input type="checkbox" name="dong_y" value="co" required
-           oninvalid="this.setCustomValidity('Bạn cần tick vào ô này để đồng ý trước khi tạo mã.')"
-           onchange="this.setCustomValidity('')">
+           data-loi-trong="Bạn cần tick vào ô này để đồng ý trước khi tạo mã.">
     Tôi là cha, mẹ hoặc người giám hộ của con, tôi đồng ý với nội dung trên.
     Nếu con từ đủ 7 tuổi, tôi đã nói cho con biết và con đồng ý.
   </label>
