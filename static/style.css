@@ -113,3 +113,43 @@ a.nut {
   border-radius: 6px;
   text-decoration: none;
 }
+
+.van-ban-dong-y {
+  background: #f7f9fc;
+  border: 1px solid #dde3ea;
+  border-radius: 6px;
+  padding: 4px 14px;
+  font-size: 15px;
+}
+
+.van-ban-dong-y h2 { font-size: 17px; }
+
+.o-tick {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 14px;
+}
+
+.o-tick input { width: auto; margin-top: 3px; }
+
+.ma-ghep {
+  font-family: Consolas, monospace;
+  font-size: clamp(28px, 10vw, 40px);   /* màn hình hẹp thì chữ nhỏ lại, không tràn khung */
+  font-weight: bold;
+  letter-spacing: 3px;
+  text-align: center;
+  margin: 12px 0;
+  white-space: nowrap;
+}
+
+.dem-nguoc { text-align: center; font-size: 18px; color: #d93025; }
+
+.het-han {
+  text-align: center;
+  font-size: 18px;
+  color: #d93025;
+  font-weight: bold;
+}
+
+.het-han a { color: #d93025; }

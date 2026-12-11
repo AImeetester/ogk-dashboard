@@ -1,11 +1,12 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
-# Bước B4–B5: tài khoản phụ huynh, danh sách, tạo và sửa hồ sơ trẻ
+# Bước B4–B6: tài khoản phụ huynh, hồ sơ trẻ, mã ghép thiết bị
 # Khớp Tài liệu tích hợp API v2 + openapi.yaml (Contract Pack v1.3.8)
 
 import http.cookiejar
 import secrets
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -47,6 +48,7 @@ THONG_BAO = {
     "da_them_con": "Đã tạo hồ sơ trẻ.",
     "da_sua_con": "Đã lưu hồ sơ trẻ.",
     "khong_thay_con": "Không tìm thấy hồ sơ này.",
+    "ma_da_hien": "Mã ghép chỉ hiện một lần. Nếu chưa kịp ghi lại, hãy tạo mã mới.",
 }
 
 NHOM_TUOI = {
@@ -654,6 +656,93 @@ def sua_con(
             con = {"id": child_id, "version": version, **gia_tri}
             return trang_sua_con(request, con, gia_tri, loi_o=loi_o)
     return trang_loi(request, tra_ve)
+
+
+# ---- Mã ghép thiết bị (B6): đề mục 2.3, Nghị định 13/2023 ----
+
+# Phiên bản văn bản đồng ý (nội dung nằm trong templates/ma_ghep.html).
+# Đổi nội dung văn bản thì PHẢI đổi phiên bản và báo nhóm server (server chỉ nhận phiên bản hiện hành).
+PHIEN_BAN_DONG_Y = "v1"
+
+
+def so_giay_con_lai(expires_at):
+    """Python tính số giây còn lại từ expires_at (giờ UTC) và giờ của server.
+    Không dùng đồng hồ máy phụ huynh, nên máy đó chỉnh giờ sai thì vẫn đếm đúng."""
+    try:
+        het_han = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return 0
+    return max(0, int((het_han - datetime.now(timezone.utc)).total_seconds()))
+
+
+def trang_ma_ghep(request, con, thong_bao=None):
+    return templates.TemplateResponse(
+        request, "ma_ghep.html", {"con": con, "thong_bao": thong_bao}
+    )
+
+
+@app.get("/con/{child_id}/ma-ghep")
+def form_ma_ghep(request: Request, child_id: str):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+    return trang_ma_ghep(request, con)
+
+
+@app.post("/con/{child_id}/ma-ghep")
+def tao_ma_ghep(request: Request, child_id: str, dong_y: str = Form("")):
+    ma, phien = can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+
+    if dong_y != "co":
+        # Trình duyệt đã chặn (ô tick có required), đây là kiểm tra lại ở server
+        con, tra_ve = lay_con(request, child_id)
+        if con is None:
+            return trang_loi(request, tra_ve)
+        return trang_ma_ghep(request, con, "Bạn cần tick xác nhận đồng ý trước khi tạo mã.")
+
+    tra_ve = goi_api_dang_nhap(
+        request, "POST", f"/children/{child_id}/enrollment-codes",
+        json={"consent_acknowledged": True, "consent_text_version": PHIEN_BAN_DONG_Y},
+    )
+
+    if tra_ve.status_code == 201:
+        # Cất mã vào phiên rồi chuyển trang (POST -> chuyển -> GET).
+        # Nhờ vậy bấm F5 không gửi lại form, không tạo thêm mã thứ hai.
+        phien["ma_ghep_moi"] = tra_ve.json()
+        return RedirectResponse(f"/con/{child_id}/ma-ghep/da-tao", status_code=303)
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+
+    code = ma_loi(tra_ve)
+    if code == "ENROLLMENT_CODE_LIMIT_REACHED":
+        thong_bao = ("Bạn đang có 3 mã chưa dùng. Hãy dùng mã cũ "
+                     "hoặc chờ mã hết hạn (10 phút) rồi tạo mã mới.")
+    else:
+        thong_bao = f"Không tạo được mã ({code})."
+    con, tra_ve_con = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve_con)
+    return trang_ma_ghep(request, con, thong_bao)
+
+
+@app.get("/con/{child_id}/ma-ghep/da-tao")
+def xem_ma_vua_tao(request: Request, child_id: str):
+    ma, phien = can_phu_huynh(request)
+    # pop: lấy ra rồi xóa luôn, nên mã chỉ hiện đúng một lần
+    ma_ghep = phien.pop("ma_ghep_moi", None)
+    if ma_ghep is None or ma_ghep.get("child_id") != ma_hop_le(child_id):
+        raise CanChuyenTrang("/con?ly_do=ma_da_hien")
+    return templates.TemplateResponse(
+        request, "ma_ghep_da_tao.html",
+        {"ma_ghep": ma_ghep, "con_lai_giay": so_giay_con_lai(ma_ghep.get("expires_at"))},
+    )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Mã ghép thiết bị{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<div class="hop">
+  <h1>Mã ghép thiết bị</h1>
+
+  <p class="ma-ghep">{{ ma_ghep.code }}</p>
+
+  <p class="dem-nguoc" id="dong-dem-nguoc">
+    <strong id="dong-ho" data-con-lai="{{ con_lai_giay }}">{{ con_lai_giay // 60 }} phút</strong>
+  </p>
+  <!-- Ẩn cho tới khi hết hạn -->
+  <p id="het-han" class="het-han" hidden>
+    Mã đã hết hạn. <a href="/con/{{ ma_ghep.child_id }}/ma-ghep">Tạo mã mới</a>
+  </p>
+
+  <p class="thong-bao"><strong>Mã chỉ hiện một lần</strong>, dùng được một lần, có hạn 10 phút.
+     Hãy ghi lại ngay.</p>
+
+  <h2>Trên máy tính của con</h2>
+  <ol>
+    <li>Bấm vào biểu tượng <strong>OG</strong> ở góc phải thanh tác vụ.</li>
+    <li>Chọn <strong>Nhập mã ghép</strong>.</li>
+    <li>Gõ mã ở trên (chữ hoa hay thường, có dấu - hay không đều được).</li>
+  </ol>
+</div>
+
+<script>
+  // Python đã tính sẵn số giây còn lại (theo giờ server); JS chỉ đếm lùi mỗi giây.
+  const dongHo = document.getElementById("dong-ho");
+  const dongDemNguoc = document.getElementById("dong-dem-nguoc");
+  const dongHetHan = document.getElementById("het-han");
+  let conLai = Number(dongHo.dataset.conLai);
+
+  function veDongHo() {
+    if (conLai <= 0) {
+      dongDemNguoc.hidden = true;    // ẩn dòng "Còn ..."
+      dongHetHan.hidden = false;     // chỉ còn câu "Mã đã hết hạn"
+      clearInterval(henGio);
+      return;
+    }
+    const phut = Math.floor(conLai / 60);
+    const giay = String(conLai % 60).padStart(2, "0");
+    dongHo.textContent = `${phut}:${giay}`;
+    conLai -= 1;
+  }
+
+  const henGio = setInterval(veDongHo, 1000);
+  veDongHo();
+</script>
+{% endblock %}

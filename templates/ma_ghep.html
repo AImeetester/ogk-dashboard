@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Tạo mã ghép thiết bị{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<form class="hop" method="post" action="/con/{{ con.id }}/ma-ghep">
+  <h1>Ghép máy tính của {{ con.display_name }}</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <!-- Văn bản đồng ý phiên bản v1. Sửa nội dung thì phải đổi PHIEN_BAN_DONG_Y trong app.py
+       và báo nhóm server. Danh sách phải khớp màn hình "OpenGuard Kids thu thập gì?" của Tray. -->
+  <div class="van-ban-dong-y">
+    <h2>Đồng ý cho OpenGuard Kids hoạt động trên máy của con</h2>
+
+    <p>Khi bạn tạo mã và nhập mã trên máy của con, OpenGuard Kids sẽ ghi lại:</p>
+    <ul>
+      <li>Tên ứng dụng con mở và con dùng bao lâu</li>
+      <li>Tên trang web (chỉ tên chính, ví dụ youtube.com) và số lần vào</li>
+      <li>Thời điểm xảy ra mỗi việc</li>
+      <li>Số lần bị chặn và lý do</li>
+      <li>Các yêu cầu con gửi cho bố mẹ</li>
+    </ul>
+
+    <p>OpenGuard Kids <strong>không bao giờ</strong> ghi địa chỉ đầy đủ của trang web,
+       tiêu đề cửa sổ, phím con gõ, và không chụp màn hình.</p>
+
+    <p>Mục đích: giúp bạn đặt giờ dùng máy và chặn nội dung không phù hợp lứa tuổi.
+       Thông tin được giữ tối đa 90 ngày rồi tự xóa. Chỉ bạn và con xem được; quản trị viên
+       hệ thống không xem được dữ liệu của gia đình bạn. Con luôn thấy biểu tượng
+       OpenGuard Kids trên máy và xem được những gì đã ghi lại.</p>
+
+    <p>Bạn có thể rút lại sự đồng ý bất cứ lúc nào bằng cách <strong>gỡ thiết bị</strong>;
+       bạn cũng có thể xóa toàn bộ dữ liệu của con.</p>
+  </div>
+
+  <label class="o-tick">
+    <!-- required: trình duyệt không cho gửi form khi chưa tick -->
+    <!-- oninvalid: thay câu nhắc tiếng Anh mặc định của trình duyệt bằng tiếng Việt -->
+    <input type="checkbox" name="dong_y" value="co" required
+           oninvalid="this.setCustomValidity('Bạn cần tick vào ô này để đồng ý trước khi tạo mã.')"
+           onchange="this.setCustomValidity('')">
+    Tôi là cha, mẹ hoặc người giám hộ của con, tôi đồng ý với nội dung trên.
+    Nếu con từ đủ 7 tuổi, tôi đã nói cho con biết và con đồng ý.
+  </label>
+
+  <button type="submit">Tạo mã</button>
+</form>
+{% endblock %}

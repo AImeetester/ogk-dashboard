@@ -70,6 +70,11 @@ cac_con = {
     ],
 }
 khoa_da_dung = {}   # (email, Idempotency-Key) -> {"than": ..., "tra_ve": ...}
+
+HAN_MA_GIAY = 10 * 60                   # mã ghép có hạn 10 phút
+MA_TOI_DA = 3                           # mỗi phụ huynh giữ tối đa 3 mã chưa dùng, còn hạn
+BANG_CHU_MA = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # không có I, L, O, U cho khỏi nhầm
+cac_ma = {}         # email -> [{"code", "het_han", "child_id"}]
 cham_lan_sau = False
 
 cac_phien = {}      # ma_phien -> {"email", "csrf", "lan_cuoi"}
@@ -381,6 +386,42 @@ def sua_con(request: Request, child_id: str, du_lieu: dict = Body(...)):
     return con
 
 
+@app.post("/api/v1/children/{child_id}/enrollment-codes")
+def tao_ma_ghep(request: Request, child_id: str, du_lieu: dict = Body(...)):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+
+    # Ghi nhận sự đồng ý: phải đúng true và đúng phiên bản văn bản hiện hành
+    chi_tiet = []
+    if du_lieu.get("consent_acknowledged") is not True:
+        chi_tiet.append({"field": "consent_acknowledged", "issue": "MUST_BE_TRUE"})
+    if du_lieu.get("consent_text_version") != "v1":
+        chi_tiet.append({"field": "consent_text_version", "issue": "NOT_CURRENT"})
+    if chi_tiet:
+        return loi_422(chi_tiet)
+
+    bay_gio_giay = time.time()
+    con_han = [m for m in cac_ma.get(phien["email"], []) if m["het_han"] > bay_gio_giay]
+    cac_ma[phien["email"]] = con_han
+    if len(con_han) >= MA_TOI_DA:
+        return loi(409, "ENROLLMENT_CODE_LIMIT_REACHED", "Too many unused codes")
+
+    chu = "".join(secrets.choice(BANG_CHU_MA) for _ in range(8))
+    code = f"{chu[:4]}-{chu[4:]}"
+    het_han = bay_gio_giay + HAN_MA_GIAY
+    con_han.append({"code": code, "het_han": het_han, "child_id": child_id})
+    ghi_log(request, f"tạo mã ghép {code} (đồng ý v1), còn {MA_TOI_DA - len(con_han)} lượt")
+    het_han_iso = (datetime.fromtimestamp(het_han, timezone.utc)
+                   .isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+    return JSONResponse(status_code=201,
+                        content={"code": code, "expires_at": het_han_iso, "child_id": child_id})
+
+
 # ---- Đường dẫn chỉ để test, server thật KHÔNG có ----
 
 @app.get("/test/het-phien")
@@ -403,6 +444,21 @@ def test_bat_doi_mat_khau():
     # Giả lập admin cấp lại mật khẩu tạm: phụ huynh Test phải đổi mật khẩu
     TAI_KHOAN["phuhuynh@test.vn"]["must_change_password"] = True
     return {"phuhuynh@test.vn": "phải đổi mật khẩu"}
+
+
+@app.get("/test/ma-ngan")
+def test_ma_ngan(giay: int = 30):
+    # Mã tạo sau lệnh này chỉ có hạn vài giây, để xem đồng hồ đếm về 0
+    global HAN_MA_GIAY
+    HAN_MA_GIAY = giay
+    return {"han_ma_moi_giay": giay}
+
+
+@app.get("/test/xoa-ma")
+def test_xoa_ma():
+    # Xóa hết mã chưa dùng (để thử lại sau khi chạm giới hạn 3 mã)
+    cac_ma.clear()
+    return {"da_xoa_ma": True}
 
 
 @app.get("/test/gioi-han-ip")
