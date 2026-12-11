@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Trang chính{% endblock %}
+
+{% block noi_dung %}
+<div class="hop">
+  <h1>Xin chào, {{ phu_huynh.display_name }}</h1>
+  <p>Email: {{ phu_huynh.email }}</p>
+  <p>Các chức năng quản lý trẻ, thiết bị, báo cáo sẽ được thêm ở các bước sau.</p>
+
+  <form method="post" action="/logout">
+    <button type="submit">Đăng xuất</button>
+  </form>
+</div>
+{% endblock %}
