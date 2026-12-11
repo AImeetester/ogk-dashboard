@@ -58,3 +58,14 @@ button {
   padding: 10px;
   border-radius: 6px;
 }
+
+.nut-phu {
+  background: white;
+  color: #1f6feb;
+  border: 1px solid #1f6feb;
+}
+
+button:disabled {
+  background: #9bb8e8;
+  cursor: not-allowed;
+}

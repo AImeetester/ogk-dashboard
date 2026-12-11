@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Tài khoản quản trị{% endblock %}
+
+{% block noi_dung %}
+<div class="hop">
+  <h1>Tài khoản quản trị</h1>
+  <p>Trang này chỉ dành cho phụ huynh. Tài khoản của bạn là tài khoản quản trị,
+     không có hồ sơ trẻ để quản lý.</p>
+
+  <form method="post" action="/logout">
+    <button type="submit">Đăng xuất</button>
+  </form>
+</div>
+{% endblock %}

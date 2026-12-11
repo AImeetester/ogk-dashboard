@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Đổi mật khẩu{% endblock %}
+
+{% block noi_dung %}
+<form class="hop" method="post" action="/doi-mat-khau">
+  <h1>Đổi mật khẩu</h1>
+
+  {% if bat_buoc %}
+  <p>Bạn đang dùng mật khẩu tạm. Hãy đặt mật khẩu mới trước khi tiếp tục.</p>
+  {% endif %}
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <label for="mat_khau_cu">Mật khẩu hiện tại</label>
+  <input id="mat_khau_cu" name="mat_khau_cu" type="password"
+         required autocomplete="current-password">
+
+  <label for="mat_khau_moi">Mật khẩu mới (10–128 ký tự)</label>
+  <input id="mat_khau_moi" name="mat_khau_moi" type="password"
+         required minlength="10" maxlength="128" autocomplete="new-password">
+
+  <label for="nhap_lai">Nhập lại mật khẩu mới</label>
+  <input id="nhap_lai" name="nhap_lai" type="password"
+         required minlength="10" maxlength="128" autocomplete="new-password">
+
+  <button type="submit">Đổi mật khẩu</button>
+</form>
+
+<form method="post" action="/logout">
+  <button type="submit" class="nut-phu">Đăng xuất</button>
+</form>
+{% endblock %}

@@ -1,6 +1,6 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
-# Bước B2b: giữ phiên phía server + hàm gọi API dùng chung
+# Bước B3: đăng nhập, đổi mật khẩu bắt buộc, kiểm tra role, xử lý lỗi chung
 
 import http.cookiejar
 import secrets
@@ -31,14 +31,16 @@ templates = Jinja2Templates(directory=THU_MUC / "templates")
 
 # ==== 1. Phiên phía server ====
 # ma_phien (nằm trong cookie ogk_dash của trình duyệt) ->
-#     {"ogk_session": cookie của Sang, "csrf": csrf_token của Sang, "email": ...}
+#     {"ogk_session", "csrf": của Sang, "email", "role", "must_change_password"}
 # Trình duyệt không bao giờ thấy ogk_session và csrf_token của Sang.
 # Giữ trong bộ nhớ: tắt app là mọi phụ huynh phải đăng nhập lại (chấp nhận được với đồ án).
 cac_phien = {}
 
-THONG_BAO_LOGIN = {
+# Câu thông báo cố định: chỉ hiện câu có trong bảng, không hiện chữ lấy thẳng từ địa chỉ
+THONG_BAO = {
     "het_phien": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
     "da_dang_xuat": "Bạn đã đăng xuất.",
+    "da_doi_mat_khau": "Đã đổi mật khẩu.",
 }
 
 
@@ -53,7 +55,7 @@ def xoa_phien(ma):
     cac_phien.pop(ma, None)
 
 
-# ==== 2. Hàm gọi API dùng chung ====
+# ==== 2. Gọi API ====
 
 class KhongLuuCookie(http.cookiejar.DefaultCookiePolicy):
     # httpx.Client mặc định tự nhớ cookie. Một Client dùng chung cho mọi phụ huynh
@@ -76,13 +78,16 @@ def ip_phu_huynh(request):
     return request.client.host if request.client else ""
 
 
-def goi_api(request, phuong_thuc, duong_dan, phien=None, json=None):
+def goi_api(request, phuong_thuc, duong_dan, phien=None, json=None, nen=False):
     """Gọi API của Sang. Trả về httpx.Response, hoặc None nếu không kết nối được."""
     headers = {"X-Forwarded-For": ip_phu_huynh(request)}
     if phien is not None:
         headers["Cookie"] = f"ogk_session={phien['ogk_session']}"
         if phuong_thuc != "GET":
             headers["X-CSRF-Token"] = phien["csrf"]
+    if nen:
+        # Request tự động (làm mới định kỳ): báo server đừng gia hạn phiên
+        headers["X-OGK-Background"] = "1"
     try:
         return http_api.request(phuong_thuc, duong_dan, headers=headers, json=json)
     except httpx.HTTPError:
@@ -97,42 +102,86 @@ def ma_loi(tra_ve):
         return f"HTTP_{tra_ve.status_code}"
 
 
-# ==== 3. Các trang ====
+# ---- Xử lý lỗi chung: mọi trang đã đăng nhập đều gọi API qua hàm dưới ----
 
-def trang_dang_nhap(request, thong_bao=None, email=""):
-    return templates.TemplateResponse(
-        request, "login.html", {"thong_bao": thong_bao, "email": email}
-    )
+class CanChuyenTrang(Exception):
+    """Ném ra khi phải đưa phụ huynh sang trang khác (hết phiên, phải đổi mật khẩu...)."""
+    def __init__(self, dich):
+        self.dich = dich
 
 
-def ve_dang_nhap(ly_do=None):
-    dich = "/login" if ly_do is None else f"/login?ly_do={ly_do}"
-    tra_ve = RedirectResponse(dich, status_code=303)
-    tra_ve.delete_cookie(TEN_COOKIE, path="/")
+class MatKetNoi(Exception):
+    pass
+
+
+@app.exception_handler(CanChuyenTrang)
+def xu_ly_chuyen_trang(request, loi):
+    tra_ve = RedirectResponse(loi.dich, status_code=303)
+    if loi.dich.startswith("/login"):
+        tra_ve.delete_cookie(TEN_COOKIE, path="/")
     return tra_ve
 
 
-@app.get("/")
-def trang_chu(request: Request):
+@app.exception_handler(MatKetNoi)
+def xu_ly_mat_ket_noi(request, loi):
+    return templates.TemplateResponse(
+        request, "loi.html",
+        {"thong_bao": "Không kết nối được máy chủ OpenGuard Kids. Thử lại sau."},
+        status_code=503,
+    )
+
+
+def can_dang_nhap(request):
+    """Trả về (ma, phien). Chưa đăng nhập thì chuyển về trang đăng nhập."""
     ma, phien = lay_phien(request)
     if phien is None:
-        return ve_dang_nhap()
+        raise CanChuyenTrang("/login")
+    return ma, phien
 
-    tra_ve = goi_api(request, "GET", "/parents/me", phien)
+
+def lam_moi_csrf(request, phien):
+    """Lấy csrf_token mới bằng GET /auth/session. Trả về True nếu được."""
+    tra_ve = goi_api(request, "GET", "/auth/session", phien)
+    if tra_ve is None or tra_ve.status_code != 200:
+        return False
+    phien["csrf"] = tra_ve.json()["csrf_token"]
+    return True
+
+
+def goi_api_dang_nhap(request, phuong_thuc, duong_dan, json=None, nen=False):
+    """Gọi API thay cho phụ huynh đang đăng nhập, xử lý sẵn các lỗi chung."""
+    ma, phien = can_dang_nhap(request)
+
+    tra_ve = goi_api(request, phuong_thuc, duong_dan, phien, json, nen)
     if tra_ve is None:
-        return templates.TemplateResponse(
-            request, "loi.html", {"thong_bao": "Không kết nối được máy chủ OpenGuard Kids."}
-        )
-    if tra_ve.status_code == 401:
-        xoa_phien(ma)
-        return ve_dang_nhap("het_phien")
-    if tra_ve.status_code != 200:
-        return templates.TemplateResponse(
-            request, "loi.html", {"thong_bao": f"Có lỗi từ máy chủ ({ma_loi(tra_ve)})."}
-        )
+        raise MatKetNoi()
 
+    # 403 CSRF_FAILED: lấy token mới rồi thử lại ĐÚNG MỘT lần
+    if tra_ve.status_code == 403 and ma_loi(tra_ve) == "CSRF_FAILED":
+        if lam_moi_csrf(request, phien):
+            tra_ve = goi_api(request, phuong_thuc, duong_dan, phien, json, nen)
+            if tra_ve is None:
+                raise MatKetNoi()
+
+    # 401: phiên hết hạn hoặc không còn (riêng sai mật khẩu hiện tại thì để trang tự xử lý)
+    if tra_ve.status_code == 401 and ma_loi(tra_ve) != "INVALID_CREDENTIALS":
+        xoa_phien(ma)
+        raise CanChuyenTrang("/login?ly_do=het_phien")
+
+    # 403 PASSWORD_CHANGE_REQUIRED: phải đổi mật khẩu trước khi làm gì khác
+    if tra_ve.status_code == 403 and ma_loi(tra_ve) == "PASSWORD_CHANGE_REQUIRED":
+        phien["must_change_password"] = True
+        raise CanChuyenTrang("/doi-mat-khau")
+
+    return tra_ve
+
+
+# ==== 3. Đăng nhập, đăng xuất ====
+
+def trang_dang_nhap(request, thong_bao=None, email="", cho_giay=0):
     return templates.TemplateResponse(
-        request, "trang_chinh.html", {"phu_huynh": tra_ve.json()}
+        request, "login.html",
+        {"thong_bao": thong_bao, "email": email, "cho_giay": cho_giay},
     )
 
 
@@ -141,8 +190,7 @@ def xem_trang_dang_nhap(request: Request, ly_do: str = ""):
     ma, phien = lay_phien(request)
     if phien is not None:
         return RedirectResponse("/", status_code=303)
-    # Chỉ hiện câu có sẵn trong bảng, không hiện chữ lấy thẳng từ địa chỉ
-    return trang_dang_nhap(request, THONG_BAO_LOGIN.get(ly_do))
+    return trang_dang_nhap(request, THONG_BAO.get(ly_do))
 
 
 @app.post("/login")
@@ -158,10 +206,15 @@ def nhan_form_dang_nhap(
     if tra_ve is None:
         return trang_dang_nhap(request, "Không kết nối được máy chủ. Thử lại sau.", email)
     if tra_ve.status_code == 429:
-        giay = tra_ve.headers.get("Retry-After", "?")
-        return trang_dang_nhap(request, f"Bạn thử quá nhiều lần. Chờ {giay} giây rồi thử lại.", email)
+        try:
+            giay = int(tra_ve.headers.get("Retry-After", "30"))
+        except ValueError:
+            giay = 30
+        return trang_dang_nhap(
+            request, f"Bạn thử sai quá nhiều lần. Chờ {giay} giây rồi thử lại.", email, giay
+        )
     if tra_ve.status_code != 200:
-        # Một câu chung cho sai email, sai mật khẩu, tài khoản bị khóa
+        # Một câu chung cho sai email, sai mật khẩu, tài khoản bị khóa (chống dò tài khoản)
         return trang_dang_nhap(request, "Email hoặc mật khẩu không đúng.", email)
 
     du_lieu = tra_ve.json()
@@ -177,7 +230,6 @@ def nhan_form_dang_nhap(
         "role": du_lieu.get("role"),
         "must_change_password": du_lieu.get("must_change_password", False),
     }
-    # must_change_password và role sẽ xử lý ở B3
 
     chuyen = RedirectResponse("/", status_code=303)
     chuyen.set_cookie(TEN_COOKIE, ma, httponly=True, samesite="lax",
@@ -189,9 +241,87 @@ def nhan_form_dang_nhap(
 def dang_xuat(request: Request):
     ma, phien = lay_phien(request)
     if phien is not None:
-        goi_api(request, "POST", "/auth/logout", phien)   # báo server hủy phiên
+        try:
+            # Báo server hủy phiên (đi qua hàm chung để được thử lại khi CSRF_FAILED)
+            goi_api_dang_nhap(request, "POST", "/auth/logout")
+        except (CanChuyenTrang, MatKetNoi):
+            pass    # phiên bên server đã hết hoặc mất kết nối: vẫn đăng xuất phía Dashboard
         xoa_phien(ma)
-    return ve_dang_nhap("da_dang_xuat")
+    raise CanChuyenTrang("/login?ly_do=da_dang_xuat")
+
+
+# ==== 4. Đổi mật khẩu ====
+
+def trang_doi_mat_khau(request, phien, thong_bao=None):
+    return templates.TemplateResponse(
+        request, "doi_mat_khau.html",
+        {"thong_bao": thong_bao, "bat_buoc": phien["must_change_password"]},
+    )
+
+
+@app.get("/doi-mat-khau")
+def xem_doi_mat_khau(request: Request):
+    ma, phien = can_dang_nhap(request)
+    return trang_doi_mat_khau(request, phien)
+
+
+@app.post("/doi-mat-khau")
+def nhan_doi_mat_khau(
+    request: Request,
+    mat_khau_cu: str = Form(...),
+    mat_khau_moi: str = Form(...),
+    nhap_lai: str = Form(...),
+):
+    ma, phien = can_dang_nhap(request)
+
+    # Kiểm tra trước ở Dashboard cho phụ huynh đỡ chờ; server vẫn kiểm tra lại
+    if mat_khau_moi != nhap_lai:
+        return trang_doi_mat_khau(request, phien, "Hai lần nhập mật khẩu mới không giống nhau.")
+    if not 10 <= len(mat_khau_moi) <= 128:
+        return trang_doi_mat_khau(request, phien, "Mật khẩu mới phải dài từ 10 đến 128 ký tự.")
+    if mat_khau_moi == mat_khau_cu:
+        return trang_doi_mat_khau(request, phien, "Mật khẩu mới phải khác mật khẩu hiện tại.")
+
+    tra_ve = goi_api_dang_nhap(
+        request, "POST", "/auth/password",
+        json={"current_password": mat_khau_cu, "new_password": mat_khau_moi},
+    )
+    if tra_ve.status_code in (200, 204):
+        phien["must_change_password"] = False
+        return RedirectResponse("/?ly_do=da_doi_mat_khau", status_code=303)
+
+    code = ma_loi(tra_ve)
+    if code == "INVALID_CREDENTIALS":
+        thong_bao = "Mật khẩu hiện tại không đúng."
+    elif code == "PASSWORD_UNCHANGED":
+        thong_bao = "Mật khẩu mới phải khác mật khẩu hiện tại."
+    else:
+        thong_bao = f"Không đổi được mật khẩu ({code})."
+    return trang_doi_mat_khau(request, phien, thong_bao)
+
+
+# ==== 5. Trang chính ====
+
+@app.get("/")
+def trang_chu(request: Request, ly_do: str = ""):
+    ma, phien = lay_phien(request)
+    if phien is None:
+        raise CanChuyenTrang("/login")
+    if phien["must_change_password"]:
+        raise CanChuyenTrang("/doi-mat-khau")
+    if phien["role"] != "PARENT":
+        # Dashboard chỉ dành cho phụ huynh; trang Admin (B10) là tùy chọn, chưa làm
+        return templates.TemplateResponse(request, "khong_phai_phu_huynh.html", {})
+
+    tra_ve = goi_api_dang_nhap(request, "GET", "/parents/me")
+    if tra_ve.status_code != 200:
+        return templates.TemplateResponse(
+            request, "loi.html", {"thong_bao": f"Có lỗi từ máy chủ ({ma_loi(tra_ve)})."}
+        )
+    return templates.TemplateResponse(
+        request, "trang_chinh.html",
+        {"phu_huynh": tra_ve.json(), "thong_bao": THONG_BAO.get(ly_do)},
+    )
 
 
 if __name__ == "__main__":

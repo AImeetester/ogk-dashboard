@@ -18,6 +18,27 @@
   <input id="password" name="password" type="password"
          required autocomplete="current-password">
 
+  {% if cho_giay %}
+  <button type="submit" id="nut-dang-nhap" disabled data-cho="{{ cho_giay }}">
+    Thử lại sau {{ cho_giay }} giây
+  </button>
+  <script>
+    // Lỗi 429: khóa nút và đếm ngược theo Retry-After, hết giờ thì mở lại
+    const nut = document.getElementById("nut-dang-nhap");
+    let con = Number(nut.dataset.cho);
+    const dongHo = setInterval(() => {
+      con -= 1;
+      if (con > 0) {
+        nut.textContent = `Thử lại sau ${con} giây`;
+      } else {
+        nut.textContent = "Đăng nhập";
+        nut.disabled = false;
+        clearInterval(dongHo);
+      }
+    }, 1000);
+  </script>
+  {% else %}
   <button type="submit">Đăng nhập</button>
+  {% endif %}
 </form>
 {% endblock %}

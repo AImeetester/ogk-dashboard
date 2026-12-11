@@ -4,9 +4,15 @@
 
 {% block noi_dung %}
 <div class="hop">
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
   <h1>Xin chào, {{ phu_huynh.display_name }}</h1>
   <p>Email: {{ phu_huynh.email }}</p>
   <p>Các chức năng quản lý trẻ, thiết bị, báo cáo sẽ được thêm ở các bước sau.</p>
+
+  <p><a href="/doi-mat-khau">Đổi mật khẩu</a></p>
 
   <form method="post" action="/logout">
     <button type="submit">Đăng xuất</button>
