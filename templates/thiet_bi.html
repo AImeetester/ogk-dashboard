@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Thiết bị của {{ con.display_name }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<div class="hop">
+  <h1>Thiết bị của {{ con.display_name }}</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <p class="phan-trang">
+    {% if da_go %}
+    <a href="/con/{{ con.id }}/thiet-bi">« Thiết bị đang dùng</a>
+    {% else %}
+    <a href="/con/{{ con.id }}/thiet-bi?da_go=1">Xem thiết bị đã gỡ »</a>
+    {% endif %}
+  </p>
+
+  {% include "ds_thiet_bi.html" %}
+
+  <a class="nut" href="/con/{{ con.id }}/ma-ghep">+ Ghép thêm thiết bị</a>
+</div>
+{% endblock %}

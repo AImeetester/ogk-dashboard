@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Đổi tên thiết bị{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con/{{ tb.child_id }}/thiet-bi">← Thiết bị</a></p>
+
+<form class="hop" method="post" action="/thiet-bi/{{ tb.id }}/doi-ten">
+  <h1>Đổi tên thiết bị</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <!-- version của bản đang hiển thị, giống sửa hồ sơ trẻ (B5b) -->
+  <input type="hidden" name="version" value="{{ tb.version }}">
+
+  <label for="name">Tên thiết bị (1–64 ký tự)</label>
+  <input id="name" name="name" value="{{ ten }}" maxlength="64" required
+         {% if loi_o.name %}class="o-loi"{% endif %}>
+  {% if loi_o.name %}<p class="loi-o">{{ loi_o.name }}</p>{% endif %}
+
+  <button type="submit">Lưu</button>
+</form>
+{% endblock %}

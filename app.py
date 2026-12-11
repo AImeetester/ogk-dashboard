@@ -1,18 +1,18 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
-# Bước B4–B6: tài khoản phụ huynh, hồ sơ trẻ, mã ghép thiết bị
+# Bước B4–B7: tài khoản phụ huynh, hồ sơ trẻ, mã ghép, quản lý thiết bị
 # Khớp Tài liệu tích hợp API v2 + openapi.yaml (Contract Pack v1.3.8)
 
 import http.cookiejar
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -49,6 +49,11 @@ THONG_BAO = {
     "da_sua_con": "Đã lưu hồ sơ trẻ.",
     "khong_thay_con": "Không tìm thấy hồ sơ này.",
     "ma_da_hien": "Mã ghép chỉ hiện một lần. Nếu chưa kịp ghi lại, hãy tạo mã mới.",
+    "da_doi_ten_tb": "Đã đổi tên thiết bị.",
+    "da_thu_hoi": "Đã thu hồi thiết bị.",
+    "da_go": "Đã gỡ thiết bị.",
+    "khong_thay_tb": "Không tìm thấy thiết bị này.",
+    "tb_da_doi": "Thiết bị vừa thay đổi trạng thái, đây là thông tin mới nhất.",
 }
 
 NHOM_TUOI = {
@@ -175,9 +180,19 @@ class MatKetNoi(Exception):
     pass
 
 
+def la_htmx(request):
+    """Request do HTMX gửi (tự làm mới một phần trang) có header HX-Request: true."""
+    return request.headers.get("HX-Request") == "true"
+
+
 @app.exception_handler(CanChuyenTrang)
 def xu_ly_chuyen_trang(request, loi):
-    tra_ve = RedirectResponse(loi.dich, status_code=303)
+    if la_htmx(request):
+        # HTMX chỉ thay một phần trang: nếu trả 303 thì trang đăng nhập bị nhét vào giữa trang.
+        # Header HX-Redirect bảo HTMX chuyển CẢ trang sang địa chỉ mới.
+        tra_ve = Response(status_code=200, headers={"HX-Redirect": loi.dich})
+    else:
+        tra_ve = RedirectResponse(loi.dich, status_code=303)
     if loi.dich.startswith("/login"):
         tra_ve.delete_cookie(TEN_COOKIE, path="/")
     return tra_ve
@@ -185,6 +200,9 @@ def xu_ly_chuyen_trang(request, loi):
 
 @app.exception_handler(MatKetNoi)
 def xu_ly_mat_ket_noi(request, loi):
+    if la_htmx(request):
+        # 204: HTMX giữ nguyên danh sách đang hiện, 60 giây sau tự thử lại
+        return Response(status_code=204)
     return templates.TemplateResponse(
         request, "loi.html",
         {"thong_bao": "Không kết nối được máy chủ OpenGuard Kids. Thử lại sau."},
@@ -743,6 +761,228 @@ def xem_ma_vua_tao(request: Request, child_id: str):
         request, "ma_ghep_da_tao.html",
         {"ma_ghep": ma_ghep, "con_lai_giay": so_giay_con_lai(ma_ghep.get("expires_at"))},
     )
+
+
+# ---- Quản lý thiết bị (B7) ----
+
+GIO_VN = timezone(timedelta(hours=7))    # Việt Nam không đổi giờ mùa hè nên dùng độ lệch cố định
+
+TRANG_THAI_TB = {
+    "ACTIVE": "Đang hoạt động",
+    "REVOKED": "Đã thu hồi",
+    "REMOVED": "Đã gỡ",
+}
+
+
+def doc_gio(chuoi_iso):
+    """'2026-12-06T07:02:00.000Z' -> datetime có múi giờ; lỗi hoặc null -> None."""
+    try:
+        return datetime.fromisoformat(chuoi_iso.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+
+
+def cach_day(chuoi_iso):
+    """Thời điểm -> 'vừa xong', '5 phút trước', '2 giờ trước', '3 ngày trước'."""
+    t = doc_gio(chuoi_iso)
+    if t is None:
+        return None
+    giay = int((datetime.now(timezone.utc) - t).total_seconds())
+    if giay < 60:
+        return "vừa xong"
+    if giay < 3600:
+        return f"{giay // 60} phút trước"
+    if giay < 86400:
+        return f"{giay // 3600} giờ trước"
+    return f"{giay // 86400} ngày trước"
+
+
+def ngay_vn(chuoi_iso):
+    t = doc_gio(chuoi_iso)
+    return t.astimezone(GIO_VN).strftime("%d/%m/%Y") if t else None
+
+
+def so_phut(giay):
+    """Số giây (có thể null) -> '1 giờ 5 phút' / '45 phút'; null -> None."""
+    if giay is None:
+        return None
+    gio, phut = divmod(int(giay) // 60, 60)
+    return f"{gio} giờ {phut} phút" if gio else f"{phut} phút"
+
+
+templates.env.globals.update(cach_day=cach_day, ngay_vn=ngay_vn, so_phut=so_phut,
+                             TRANG_THAI_TB=TRANG_THAI_TB)
+
+
+def du_lieu_ds_thiet_bi(request, child_id, da_go, nen=False):
+    """Gọi GET /children/{id}/devices; trả dict để vẽ phần danh sách."""
+    params = {"status": "REMOVED"} if da_go else None
+    tra_ve = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/devices",
+                               params=params, nen=nen)
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if tra_ve.status_code != 200:
+        return None, tra_ve
+    return {"child_id": child_id, "da_go": da_go, "cac_thiet_bi": tra_ve.json(),
+            "luc_cap_nhat": datetime.now(GIO_VN).strftime("%H:%M:%S")}, tra_ve
+
+
+@app.get("/con/{child_id}/thiet-bi")
+def trang_thiet_bi(request: Request, child_id: str, da_go: int = 0, ly_do: str = ""):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+    ds, tra_ve = du_lieu_ds_thiet_bi(request, child_id, bool(da_go))
+    if ds is None:
+        return trang_loi(request, tra_ve)
+    return templates.TemplateResponse(
+        request, "thiet_bi.html", {"con": con, "thong_bao": THONG_BAO.get(ly_do), **ds}
+    )
+
+
+@app.get("/con/{child_id}/thiet-bi/danh-sach")
+def phan_ds_thiet_bi(request: Request, child_id: str, da_go: int = 0):
+    """Chỉ trả PHẦN danh sách (không có khung trang). HTMX gọi mỗi 60 giây để thay vào trang.
+    Đây là request tự động nên gửi lên server kèm X-OGK-Background: 1 (không gia hạn phiên)."""
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    ds, tra_ve = du_lieu_ds_thiet_bi(request, child_id, bool(da_go), nen=True)
+    if ds is None:
+        return Response(status_code=204)    # lỗi tạm thời: giữ danh sách cũ, lần sau thử lại
+    return templates.TemplateResponse(request, "ds_thiet_bi.html", ds)
+
+
+def lay_thiet_bi(request, device_id):
+    device_id = ma_hop_le(device_id)
+    if device_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_tb")
+    tra_ve = goi_api_dang_nhap(request, "GET", f"/devices/{device_id}")
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_tb")
+    if tra_ve.status_code != 200:
+        return None, tra_ve
+    return tra_ve.json(), tra_ve
+
+
+def ve_ds_thiet_bi(tb, ly_do):
+    return RedirectResponse(f"/con/{tb['child_id']}/thiet-bi?ly_do={ly_do}", status_code=303)
+
+
+def trang_doi_ten_tb(request, tb, ten=None, thong_bao=None, loi_o=None):
+    return templates.TemplateResponse(
+        request, "thiet_bi_doi_ten.html",
+        {"tb": tb, "ten": tb["name"] if ten is None else ten,
+         "thong_bao": thong_bao, "loi_o": loi_o or {}},
+    )
+
+
+@app.get("/thiet-bi/{device_id}/doi-ten")
+def form_doi_ten_tb(request: Request, device_id: str):
+    can_phu_huynh(request)
+    tb, tra_ve = lay_thiet_bi(request, device_id)
+    if tb is None:
+        return trang_loi(request, tra_ve)
+    if tb["status"] == "REMOVED":
+        return ve_ds_thiet_bi(tb, "tb_da_doi")
+    return trang_doi_ten_tb(request, tb)
+
+
+@app.post("/thiet-bi/{device_id}/doi-ten")
+def doi_ten_tb(request: Request, device_id: str, name: str = Form(""), version: int = Form(0)):
+    can_phu_huynh(request)
+    tb, tra_ve = lay_thiet_bi(request, device_id)
+    if tb is None:
+        return trang_loi(request, tra_ve)
+    ten = name.strip()
+    if not 1 <= len(ten) <= 64:
+        tb["version"] = version
+        return trang_doi_ten_tb(request, tb, ten, loi_o={"name": "Tên phải dài 1–64 ký tự."})
+
+    tra_ve = goi_api_dang_nhap(request, "PATCH", f"/devices/{tb['id']}",
+                               json={"name": ten, "version": version})
+    if tra_ve.status_code == 200:
+        return ve_ds_thiet_bi(tb, "da_doi_ten_tb")
+    if tra_ve.status_code == 409 and ma_loi(tra_ve) == "VERSION_CONFLICT":
+        # Giống hồ sơ trẻ: không ghi đè, hiện bản mới nhất (tb vừa lấy ở trên) để sửa lại
+        return trang_doi_ten_tb(request, tb, thong_bao=(
+            "Thiết bị vừa được thay đổi ở nơi khác. Đây là tên mới nhất, "
+            "bạn kiểm tra lại rồi lưu lần nữa."))
+    if tra_ve.status_code == 409:
+        return ve_ds_thiet_bi(tb, "tb_da_doi")      # thiết bị đã bị gỡ
+    if tra_ve.status_code == 422:
+        tb["version"] = version
+        return trang_doi_ten_tb(request, tb, ten, loi_o={"name": "Tên phải dài 1–64 ký tự."})
+    return trang_loi(request, tra_ve)
+
+
+# Hai việc dễ nhầm, nên trang xác nhận giải thích rõ khác nhau (theo tài liệu API của server)
+VIEC_THIET_BI = {
+    "thu-hoi": {
+        "tieu_de": "Thu hồi thiết bị",
+        "giai_thich": [
+            "Chặn thiết bị này ngay lập tức. Máy của con sẽ tự xóa dữ liệu đang lưu trên máy.",
+            "Thiết bị vẫn nằm trong danh sách với trạng thái \"Đã thu hồi\".",
+            "Không mở lại được. Muốn dùng lại máy này thì tạo mã ghép mới.",
+        ],
+        "nut": "Thu hồi",
+        "cho_phep": {"ACTIVE"},
+    },
+    "go": {
+        "tieu_de": "Gỡ thiết bị",
+        "giai_thich": [
+            "Làm mọi việc của thu hồi, đồng thời rút lại sự đồng ý của bạn cho thiết bị này.",
+            "Thiết bị bị ẩn khỏi danh sách, và bị xóa hẳn khỏi hệ thống sau 90 ngày.",
+            "Không hoàn tác được. Muốn dùng lại máy này thì tạo mã ghép mới.",
+        ],
+        "nut": "Gỡ thiết bị",
+        "cho_phep": {"ACTIVE", "REVOKED"},
+    },
+}
+
+
+@app.get("/thiet-bi/{device_id}/{viec}")
+def xac_nhan_viec_tb(request: Request, device_id: str, viec: str):
+    if viec not in VIEC_THIET_BI:
+        raise CanChuyenTrang("/con")
+    can_phu_huynh(request)
+    tb, tra_ve = lay_thiet_bi(request, device_id)
+    if tb is None:
+        return trang_loi(request, tra_ve)
+    if tb["status"] not in VIEC_THIET_BI[viec]["cho_phep"]:
+        return ve_ds_thiet_bi(tb, "tb_da_doi")
+    return templates.TemplateResponse(
+        request, "thiet_bi_xac_nhan.html", {"tb": tb, "viec": viec, **VIEC_THIET_BI[viec]}
+    )
+
+
+@app.post("/thiet-bi/{device_id}/{viec}")
+def lam_viec_tb(request: Request, device_id: str, viec: str):
+    if viec not in VIEC_THIET_BI:
+        raise CanChuyenTrang("/con")
+    can_phu_huynh(request)
+    tb, tra_ve = lay_thiet_bi(request, device_id)
+    if tb is None:
+        return trang_loi(request, tra_ve)
+
+    if viec == "thu-hoi":
+        tra_ve = goi_api_dang_nhap(request, "POST", f"/devices/{tb['id']}/revoke")
+        xong, ly_do = tra_ve.status_code == 200, "da_thu_hoi"
+    else:
+        tra_ve = goi_api_dang_nhap(request, "DELETE", f"/devices/{tb['id']}")
+        xong, ly_do = tra_ve.status_code == 204, "da_go"
+
+    if xong:
+        return ve_ds_thiet_bi(tb, ly_do)
+    if tra_ve.status_code in (404, 409):
+        # Không còn ở trạng thái làm được (vd: đã thu hồi / đã gỡ ở tab khác)
+        return ve_ds_thiet_bi(tb, "tb_da_doi")
+    return trang_loi(request, tra_ve)
 
 
 if __name__ == "__main__":

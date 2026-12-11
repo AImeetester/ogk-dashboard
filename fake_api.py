@@ -69,6 +69,25 @@ cac_con = {
         tao_ho_so("Dũng", "AGE_15_17", None),
     ],
 }
+def tao_thiet_bi(child_id, ten, trang_thai="ACTIVE", online=False, da_dung_phut=None):
+    """Thiết bị theo đúng schema Device của server. online=True: giả lập máy đang gửi heartbeat."""
+    return {
+        "id": str(uuid.uuid4()), "child_id": child_id, "name": ten, "status": trang_thai,
+        "agent_version": "1.0.0", "os_version": "Windows 11", "enrolled_at": bay_gio(),
+        "consent": {"given_at": bay_gio(), "text_version": "v1"}, "version": 1,
+        "_online": online, "_da_dung_phut": da_dung_phut,   # 2 trường nội bộ, không gửi ra
+    }
+
+
+# Thiết bị mẫu: An có 2 máy (1 online, 1 offline chưa có số liệu); Bình có 1 máy đã thu hồi, 1 máy đã gỡ
+_an, _binh = cac_con["phuhuynh@test.vn"][0]["id"], cac_con["phuhuynh@test.vn"][1]["id"]
+cac_thiet_bi = [
+    tao_thiet_bi(_an, "Laptop học tập", online=True, da_dung_phut=45),
+    tao_thiet_bi(_an, "Máy bàn phòng khách"),
+    tao_thiet_bi(_binh, "Laptop cũ", trang_thai="REVOKED"),
+    tao_thiet_bi(_binh, "Máy tính bảng Windows", trang_thai="REMOVED"),
+]
+
 khoa_da_dung = {}   # (email, Idempotency-Key) -> {"than": ..., "tra_ve": ...}
 
 HAN_MA_GIAY = 10 * 60                   # mã ghép có hạn 10 phút
@@ -422,6 +441,118 @@ def tao_ma_ghep(request: Request, child_id: str, du_lieu: dict = Body(...)):
                         content={"code": code, "expires_at": het_han_iso, "child_id": child_id})
 
 
+def xuat_thiet_bi(tb):
+    """Đổi thiết bị nội bộ sang đúng dạng server trả (thêm connectivity)."""
+    online = tb["_online"] and tb["status"] == "ACTIVE"
+    ra = {k: v for k, v in tb.items() if not k.startswith("_")}
+    da_dung = tb["_da_dung_phut"]
+    ra["connectivity"] = {
+        "online": online, "stale": not online,
+        "last_heartbeat_at": bay_gio() if online else None,
+        "reported_state": None, "applied_effective_revision": 1 if online else None,
+        "latest_effective_revision": 1,
+        "used_today_sec": da_dung * 60 if da_dung is not None else None,
+        "remaining_today_sec": max(0, 120 - da_dung) * 60 if da_dung is not None else None,
+    }
+    return ra
+
+
+def tim_thiet_bi(email, device_id):
+    """Chỉ tìm trong thiết bị của trẻ thuộc hộ này (khác hộ = coi như không có)."""
+    cua_ho = {c["id"] for c in cac_con.get(email, [])}
+    for tb in cac_thiet_bi:
+        if tb["id"] == device_id and tb["child_id"] in cua_ho:
+            return tb
+    return None
+
+
+@app.get("/api/v1/children/{child_id}/devices")
+def ds_thiet_bi(request: Request, child_id: str, status: str = ""):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    if status and status not in ("ACTIVE", "REVOKED", "REMOVED"):
+        return loi_422([{"field": "status", "issue": "INVALID_ENUM"}])
+    if request.headers.get("x-ogk-background") == "1":
+        ghi_log(request, "làm mới danh sách thiết bị (chạy nền, không gia hạn phiên)")
+    muon = {status} if status else {"ACTIVE", "REVOKED"}
+    # Mảng, không phân trang, cũ nhất trước
+    return [xuat_thiet_bi(tb) for tb in cac_thiet_bi
+            if tb["child_id"] == child_id and tb["status"] in muon]
+
+
+@app.get("/api/v1/devices/{device_id}")
+def xem_thiet_bi(request: Request, device_id: str):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    tb = tim_thiet_bi(phien["email"], device_id)
+    if tb is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    return xuat_thiet_bi(tb)
+
+
+@app.patch("/api/v1/devices/{device_id}")
+def doi_ten_thiet_bi(request: Request, device_id: str, du_lieu: dict = Body(...)):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    tb = tim_thiet_bi(phien["email"], device_id)
+    if tb is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    thua = [k for k in du_lieu if k not in ("name", "version")]
+    ten = str(du_lieu.get("name", "")).strip()
+    if thua or "version" not in du_lieu or not 1 <= len(ten) <= 64:
+        return loi_422([{"field": "name", "issue": "LENGTH"}] if not thua else
+                       [{"field": k, "issue": "UNKNOWN_FIELD"} for k in thua])
+    if tb["status"] == "REMOVED":
+        return loi(409, "CONFLICT", "Device was removed")
+    if du_lieu["version"] != tb["version"]:
+        return loi(409, "VERSION_CONFLICT", "Resource was modified")
+    tb["name"] = ten
+    tb["version"] += 1
+    ghi_log(request, f"đổi tên thiết bị thành {ten}")
+    return xuat_thiet_bi(tb)
+
+
+@app.post("/api/v1/devices/{device_id}/revoke")
+def thu_hoi_thiet_bi(request: Request, device_id: str):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    tb = tim_thiet_bi(phien["email"], device_id)
+    if tb is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    if tb["status"] != "ACTIVE":
+        return loi(409, "CONFLICT", "Device is not active")
+    tb["status"] = "REVOKED"
+    tb["version"] += 1
+    ghi_log(request, f"thu hồi thiết bị {tb['name']}")
+    return xuat_thiet_bi(tb)
+
+
+@app.delete("/api/v1/devices/{device_id}")
+def go_thiet_bi(request: Request, device_id: str):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    tb = tim_thiet_bi(phien["email"], device_id)
+    if tb is None or tb["status"] == "REMOVED":
+        return loi(404, "NOT_FOUND", "Resource not found")   # gỡ lần hai cũng 404
+    tb["status"] = "REMOVED"
+    tb["version"] += 1
+    ghi_log(request, f"gỡ thiết bị {tb['name']} (rút lại đồng ý)")
+    return Response(status_code=204)
+
+
 # ---- Đường dẫn chỉ để test, server thật KHÔNG có ----
 
 @app.get("/test/het-phien")
@@ -444,6 +575,15 @@ def test_bat_doi_mat_khau():
     # Giả lập admin cấp lại mật khẩu tạm: phụ huynh Test phải đổi mật khẩu
     TAI_KHOAN["phuhuynh@test.vn"]["must_change_password"] = True
     return {"phuhuynh@test.vn": "phải đổi mật khẩu"}
+
+
+@app.get("/test/doi-online")
+def test_doi_online():
+    # Đảo online/offline của mọi thiết bị đang ACTIVE (để xem Dashboard tự làm mới)
+    for tb in cac_thiet_bi:
+        if tb["status"] == "ACTIVE":
+            tb["_online"] = not tb["_online"]
+    return {tb["name"]: tb["_online"] for tb in cac_thiet_bi if tb["status"] == "ACTIVE"}
 
 
 @app.get("/test/ma-ngan")

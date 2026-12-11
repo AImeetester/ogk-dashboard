@@ -153,3 +153,27 @@ a.nut {
 }
 
 .het-han a { color: #d93025; }
+
+/* Thiết bị (B7) */
+.nhan {
+  display: inline-block;
+  font-size: 13px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  margin-right: 6px;
+}
+.nhan-active { background: #e6f4ea; color: #137333; }
+.nhan-revoked { background: #fff4e5; color: #b06000; }
+.nhan-removed { background: #eee; color: #555; }
+
+.cham {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin: 0 2px 1px 4px;
+}
+.cham-online { background: #1e8e3e; }
+.cham-offline { background: #9aa0a6; }
+
+.nut-nguy-hiem { background: #d93025; }

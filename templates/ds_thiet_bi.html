@@ -1,0 +1,54 @@
+{#
+  Phần danh sách thiết bị. Dùng ở 2 chỗ:
+  1. Trang thiet_bi.html chèn vào (include) khi mở trang.
+  2. HTMX gọi /con/<id>/thiet-bi/danh-sach mỗi 60 giây; server chỉ trả phần này,
+     HTMX thay khung cũ bằng khung mới (hx-swap="outerHTML"), không tải lại cả trang.
+#}
+<div id="ds-thiet-bi"
+     hx-get="/con/{{ child_id }}/thiet-bi/danh-sach{% if da_go %}?da_go=1{% endif %}"
+     hx-trigger="every 60s"
+     hx-swap="outerHTML">
+
+  {% if cac_thiet_bi %}
+  <ul class="danh-sach">
+    {% for tb in cac_thiet_bi %}
+    {% set kn = tb.connectivity or {} %}
+    <li>
+      <strong>{{ tb.name }}</strong>
+      <span>
+        <span class="nhan nhan-{{ tb.status | lower }}">{{ TRANG_THAI_TB.get(tb.status, tb.status) }}</span>
+        {% if tb.status == "ACTIVE" %}
+          {% if kn.online %}
+          <span class="cham cham-online"></span> Đang trực tuyến
+          {% else %}
+          <span class="cham cham-offline"></span> Ngoại tuyến
+          {% endif %}
+        {% endif %}
+      </span>
+
+      {% if tb.status == "ACTIVE" %}
+      <span>Lần báo cuối: {{ cach_day(kn.last_heartbeat_at) or "Chưa có dữ liệu" }}</span>
+      <span>Hôm nay đã dùng: {{ so_phut(kn.used_today_sec) or "Chưa có dữ liệu" }}
+            · Còn lại: {{ so_phut(kn.remaining_today_sec) or "Chưa có dữ liệu" }}</span>
+      {% if kn.stale %}<span class="ghi-chu">Số liệu có thể chưa mới (máy chưa báo gần đây).</span>{% endif %}
+      {% endif %}
+
+      <span class="ghi-chu">{{ tb.os_version or "" }} · phiên bản {{ tb.agent_version or "?" }}
+            · ghép ngày {{ ngay_vn(tb.enrolled_at) or "?" }}</span>
+
+      {% if tb.status != "REMOVED" %}
+      <span>
+        <a href="/thiet-bi/{{ tb.id }}/doi-ten">Đổi tên</a>
+        {% if tb.status == "ACTIVE" %} · <a href="/thiet-bi/{{ tb.id }}/thu-hoi">Thu hồi</a>{% endif %}
+        · <a href="/thiet-bi/{{ tb.id }}/go">Gỡ</a>
+      </span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>{% if da_go %}Chưa có thiết bị nào bị gỡ.{% else %}Chưa có thiết bị nào. Hãy tạo mã ghép để ghép máy của con.{% endif %}</p>
+  {% endif %}
+
+  <p class="ghi-chu">Tự cập nhật mỗi 60 giây · lần cuối lúc {{ luc_cap_nhat }}</p>
+</div>

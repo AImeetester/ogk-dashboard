@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}{{ tieu_de }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con/{{ tb.child_id }}/thiet-bi">← Thiết bị</a></p>
+
+<form class="hop" method="post" action="/thiet-bi/{{ tb.id }}/{{ viec }}">
+  <h1>{{ tieu_de }}: {{ tb.name }}</h1>
+
+  <ul>
+    {% for cau in giai_thich %}
+    <li>{{ cau }}</li>
+    {% endfor %}
+  </ul>
+
+  {% if viec == "thu-hoi" %}
+  <p class="ghi-chu">Chỉ muốn tạm dừng máy của con? Thu hồi là chặn hẳn, không mở lại được.</p>
+  {% else %}
+  <p class="ghi-chu">Khác với thu hồi: gỡ còn rút lại sự đồng ý và ẩn thiết bị khỏi danh sách.</p>
+  {% endif %}
+
+  <button type="submit" class="nut-nguy-hiem">{{ nut }}</button>
+</form>
+
+<p><a href="/con/{{ tb.child_id }}/thiet-bi">Không, quay lại</a></p>
+{% endblock %}
