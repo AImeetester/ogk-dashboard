@@ -1,9 +1,10 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
-# Bước B3: đăng nhập, đổi mật khẩu bắt buộc, kiểm tra role, xử lý lỗi chung
+# Bước B4–B5: tài khoản phụ huynh, danh sách và tạo hồ sơ trẻ
 
 import http.cookiejar
 import secrets
+import uuid
 from pathlib import Path
 
 import httpx
@@ -41,6 +42,23 @@ THONG_BAO = {
     "het_phien": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
     "da_dang_xuat": "Bạn đã đăng xuất.",
     "da_doi_mat_khau": "Đã đổi mật khẩu.",
+    "da_luu": "Đã lưu.",
+    "da_them_con": "Đã tạo hồ sơ trẻ.",
+}
+
+NHOM_TUOI = {
+    "UNDER_6": "Dưới 6 tuổi",
+    "AGE_6_11": "6–11 tuổi",
+    "AGE_12_14": "12–14 tuổi",
+    "AGE_15_17": "15–17 tuổi",
+}
+
+# Lời nhắn cho lỗi 422 theo TÊN Ô (details[].field), không dùng message tiếng Anh của server
+LOI_THEO_O = {
+    "display_name": "Tên hiển thị phải dài 1–64 ký tự.",
+    "name": "Tên phải dài 1–64 ký tự.",
+    "age_group": "Hãy chọn nhóm tuổi.",
+    "timezone": "Múi giờ không hợp lệ (ví dụ: Asia/Ho_Chi_Minh).",
 }
 
 
@@ -78,9 +96,12 @@ def ip_phu_huynh(request):
     return request.client.host if request.client else ""
 
 
-def goi_api(request, phuong_thuc, duong_dan, phien=None, json=None, nen=False):
+def goi_api(request, phuong_thuc, duong_dan, phien=None, json=None, nen=False,
+            params=None, them_header=None):
     """Gọi API của Sang. Trả về httpx.Response, hoặc None nếu không kết nối được."""
     headers = {"X-Forwarded-For": ip_phu_huynh(request)}
+    if them_header:
+        headers.update(them_header)
     if phien is not None:
         headers["Cookie"] = f"ogk_session={phien['ogk_session']}"
         if phuong_thuc != "GET":
@@ -89,7 +110,8 @@ def goi_api(request, phuong_thuc, duong_dan, phien=None, json=None, nen=False):
         # Request tự động (làm mới định kỳ): báo server đừng gia hạn phiên
         headers["X-OGK-Background"] = "1"
     try:
-        return http_api.request(phuong_thuc, duong_dan, headers=headers, json=json)
+        return http_api.request(phuong_thuc, duong_dan, headers=headers,
+                                json=json, params=params)
     except httpx.HTTPError:
         return None
 
@@ -100,6 +122,20 @@ def ma_loi(tra_ve):
         return tra_ve.json()["error"]["code"]
     except (ValueError, KeyError, TypeError):
         return f"HTTP_{tra_ve.status_code}"
+
+
+def loi_tung_o(tra_ve):
+    """Lỗi 422: trả về {tên ô: lời nhắn} để tô đỏ đúng ô."""
+    try:
+        chi_tiet = tra_ve.json()["error"].get("details") or []
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    ket_qua = {}
+    for muc in chi_tiet:
+        o = muc.get("field") if isinstance(muc, dict) else None
+        if o:
+            ket_qua[o] = LOI_THEO_O.get(o, "Giá trị không hợp lệ.")
+    return ket_qua
 
 
 # ---- Xử lý lỗi chung: mọi trang đã đăng nhập đều gọi API qua hàm dưới ----
@@ -139,6 +175,22 @@ def can_dang_nhap(request):
     return ma, phien
 
 
+def can_phu_huynh(request):
+    """Trang chỉ dành cho phụ huynh đã đổi mật khẩu."""
+    ma, phien = can_dang_nhap(request)
+    if phien["must_change_password"]:
+        raise CanChuyenTrang("/doi-mat-khau")
+    if phien["role"] != "PARENT":
+        raise CanChuyenTrang("/")
+    return ma, phien
+
+
+def trang_loi(request, tra_ve):
+    return templates.TemplateResponse(
+        request, "loi.html", {"thong_bao": f"Có lỗi từ máy chủ ({ma_loi(tra_ve)})."}
+    )
+
+
 def lam_moi_csrf(request, phien):
     """Lấy csrf_token mới bằng GET /auth/session. Trả về True nếu được."""
     tra_ve = goi_api(request, "GET", "/auth/session", phien)
@@ -148,18 +200,23 @@ def lam_moi_csrf(request, phien):
     return True
 
 
-def goi_api_dang_nhap(request, phuong_thuc, duong_dan, json=None, nen=False):
+def goi_api_dang_nhap(request, phuong_thuc, duong_dan, json=None, nen=False,
+                      params=None, them_header=None):
     """Gọi API thay cho phụ huynh đang đăng nhập, xử lý sẵn các lỗi chung."""
     ma, phien = can_dang_nhap(request)
 
-    tra_ve = goi_api(request, phuong_thuc, duong_dan, phien, json, nen)
+    def goi():
+        return goi_api(request, phuong_thuc, duong_dan, phien, json, nen,
+                       params, them_header)
+
+    tra_ve = goi()
     if tra_ve is None:
         raise MatKetNoi()
 
     # 403 CSRF_FAILED: lấy token mới rồi thử lại ĐÚNG MỘT lần
     if tra_ve.status_code == 403 and ma_loi(tra_ve) == "CSRF_FAILED":
         if lam_moi_csrf(request, phien):
-            tra_ve = goi_api(request, phuong_thuc, duong_dan, phien, json, nen)
+            tra_ve = goi()
             if tra_ve is None:
                 raise MatKetNoi()
 
@@ -315,13 +372,133 @@ def trang_chu(request: Request, ly_do: str = ""):
 
     tra_ve = goi_api_dang_nhap(request, "GET", "/parents/me")
     if tra_ve.status_code != 200:
-        return templates.TemplateResponse(
-            request, "loi.html", {"thong_bao": f"Có lỗi từ máy chủ ({ma_loi(tra_ve)})."}
-        )
+        return trang_loi(request, tra_ve)
     return templates.TemplateResponse(
         request, "trang_chinh.html",
         {"phu_huynh": tra_ve.json(), "thong_bao": THONG_BAO.get(ly_do)},
     )
+
+
+# ==== 6. Tài khoản phụ huynh (B4) ====
+
+def trang_tai_khoan(request, phu_huynh, thong_bao=None, loi_o=None, ten_dang_nhap=None):
+    return templates.TemplateResponse(
+        request, "tai_khoan.html",
+        {"phu_huynh": phu_huynh, "thong_bao": thong_bao, "loi_o": loi_o or {},
+         "ten_dang_nhap": ten_dang_nhap if ten_dang_nhap is not None
+                          else phu_huynh.get("display_name", "")},
+    )
+
+
+@app.get("/tai-khoan")
+def xem_tai_khoan(request: Request, ly_do: str = ""):
+    can_phu_huynh(request)
+    tra_ve = goi_api_dang_nhap(request, "GET", "/parents/me")
+    if tra_ve.status_code != 200:
+        return trang_loi(request, tra_ve)
+    return trang_tai_khoan(request, tra_ve.json(), THONG_BAO.get(ly_do))
+
+
+@app.post("/tai-khoan")
+def doi_ten_hien_thi(request: Request, display_name: str = Form("")):
+    can_phu_huynh(request)
+    ten = display_name.strip()
+
+    tra_ve = goi_api_dang_nhap(request, "GET", "/parents/me")
+    if tra_ve.status_code != 200:
+        return trang_loi(request, tra_ve)
+    phu_huynh = tra_ve.json()
+
+    if not 1 <= len(ten) <= 64:
+        return trang_tai_khoan(request, phu_huynh, loi_o={"display_name": LOI_THEO_O["display_name"]},
+                               ten_dang_nhap=ten)
+
+    tra_ve = goi_api_dang_nhap(request, "PATCH", "/parents/me", json={"display_name": ten})
+    if tra_ve.status_code == 200:
+        return RedirectResponse("/tai-khoan?ly_do=da_luu", status_code=303)
+    if tra_ve.status_code == 422:
+        return trang_tai_khoan(request, phu_huynh, loi_o=loi_tung_o(tra_ve), ten_dang_nhap=ten)
+    return trang_loi(request, tra_ve)
+
+
+# ==== 7. Hồ sơ trẻ (B5) ====
+
+@app.get("/con")
+def danh_sach_con(request: Request, cursor: str = "", ly_do: str = ""):
+    can_phu_huynh(request)
+    # cursor do server tạo, Dashboard chỉ chuyển lại nguyên văn, không tự tạo
+    params = {"cursor": cursor} if cursor else None
+    tra_ve = goi_api_dang_nhap(request, "GET", "/children", params=params)
+    if tra_ve.status_code != 200:
+        return trang_loi(request, tra_ve)
+    du_lieu = tra_ve.json()
+    return templates.TemplateResponse(
+        request, "con_danh_sach.html",
+        {"cac_con": du_lieu.get("items", []), "next_cursor": du_lieu.get("next_cursor"),
+         "dang_o_trang_sau": bool(cursor), "nhom_tuoi": NHOM_TUOI,
+         "thong_bao": THONG_BAO.get(ly_do)},
+    )
+
+
+def trang_them_con(request, khoa, gia_tri=None, thong_bao=None, loi_o=None):
+    return templates.TemplateResponse(
+        request, "con_them.html",
+        {"khoa": khoa, "gia_tri": gia_tri or {}, "thong_bao": thong_bao,
+         "loi_o": loi_o or {}, "nhom_tuoi": NHOM_TUOI},
+    )
+
+
+@app.get("/con/them")
+def form_them_con(request: Request):
+    can_phu_huynh(request)
+    # Mỗi lần mở form = một lần "bấm Tạo" mới = một Idempotency-Key mới
+    return trang_them_con(request, khoa=str(uuid.uuid4()))
+
+
+@app.post("/con/them")
+def them_con(
+    request: Request,
+    name: str = Form(""),
+    age_group: str = Form(""),
+    timezone: str = Form(""),
+    idempotency_key: str = Form(""),
+):
+    can_phu_huynh(request)
+    gia_tri = {"name": name.strip(), "age_group": age_group, "timezone": timezone.strip()}
+
+    try:
+        khoa = str(uuid.UUID(idempotency_key))
+    except ValueError:
+        khoa = str(uuid.uuid4())
+
+    # Kiểm tra trước ở Dashboard; server vẫn kiểm tra lại (lỗi 422)
+    loi_o = {}
+    if not 1 <= len(gia_tri["name"]) <= 64:
+        loi_o["name"] = LOI_THEO_O["name"]
+    if gia_tri["age_group"] not in NHOM_TUOI:
+        loi_o["age_group"] = LOI_THEO_O["age_group"]
+    if not gia_tri["timezone"]:
+        loi_o["timezone"] = LOI_THEO_O["timezone"]
+    if loi_o:
+        return trang_them_con(request, khoa, gia_tri, loi_o=loi_o)
+
+    try:
+        tra_ve = goi_api_dang_nhap(request, "POST", "/children", json=gia_tri,
+                                   them_header={"Idempotency-Key": khoa})
+    except MatKetNoi:
+        # Không biết server đã tạo hay chưa. Giữ NGUYÊN khóa: gửi lại sẽ không tạo trùng.
+        return trang_them_con(
+            request, khoa, gia_tri,
+            thong_bao="Mất kết nối, chưa rõ hồ sơ đã được tạo chưa. Bấm \"Tạo hồ sơ\" "
+                      "lần nữa: hệ thống sẽ không tạo trùng.",
+        )
+
+    if tra_ve.status_code in (200, 201):
+        return RedirectResponse("/con?ly_do=da_them_con", status_code=303)
+    if tra_ve.status_code == 422:
+        return trang_them_con(request, khoa, gia_tri, loi_o=loi_tung_o(tra_ve))
+    return trang_them_con(request, str(uuid.uuid4()), gia_tri,
+                          thong_bao=f"Không tạo được hồ sơ ({ma_loi(tra_ve)}).")
 
 
 if __name__ == "__main__":

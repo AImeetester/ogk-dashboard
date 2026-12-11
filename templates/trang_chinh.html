@@ -9,13 +9,17 @@
   {% endif %}
 
   <h1>Xin chào, {{ phu_huynh.display_name }}</h1>
-  <p>Email: {{ phu_huynh.email }}</p>
-  <p>Các chức năng quản lý trẻ, thiết bị, báo cáo sẽ được thêm ở các bước sau.</p>
 
-  <p><a href="/doi-mat-khau">Đổi mật khẩu</a></p>
+  <ul class="menu">
+    <li><a href="/con">Hồ sơ của con</a></li>
+    <li><a href="/tai-khoan">Tài khoản của tôi</a></li>
+    <li><a href="/doi-mat-khau">Đổi mật khẩu</a></li>
+  </ul>
+
+  <p class="ghi-chu">Thiết bị, luật dùng máy, báo cáo sẽ được thêm ở các bước sau.</p>
 
   <form method="post" action="/logout">
-    <button type="submit">Đăng xuất</button>
+    <button type="submit" class="nut-phu">Đăng xuất</button>
   </form>
 </div>
 {% endblock %}

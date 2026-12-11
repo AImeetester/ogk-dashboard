@@ -9,11 +9,13 @@
 #   moi@test.vn      / matkhau-tam-123     phụ huynh mới, phải đổi mật khẩu
 #   admin@test.vn    / matkhau-admin-123   quản trị viên
 
+import base64
+import json
 import secrets
 import time
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 DIA_CHI = "127.0.0.1"
@@ -33,6 +35,28 @@ TAI_KHOAN = {
                       "display_name": "Quản trị", "role": "ADMIN",
                       "must_change_password": False},
 }
+
+KICH_THUOC_TRANG = 3    # nhỏ để dễ thấy phân trang khi test (server thật lớn hơn)
+NHOM_TUOI = {"UNDER_6", "AGE_6_11", "AGE_12_14", "AGE_15_17"}
+# Server thật kiểm tra đủ danh sách múi giờ IANA; API giả chỉ biết vài múi giờ hay gặp
+MUI_GIO = {"Asia/Ho_Chi_Minh", "Asia/Saigon", "Asia/Bangkok", "Asia/Singapore",
+           "Asia/Tokyo", "Europe/London", "America/New_York", "UTC"}
+
+# Hồ sơ trẻ theo từng phụ huynh. Bé Dũng cố ý không có device_count (để test).
+cac_con = {
+    "phuhuynh@test.vn": [
+        {"id": "c_001", "name": "An", "age_group": "AGE_6_11",
+         "timezone": "Asia/Ho_Chi_Minh", "version": 1, "device_count": 1},
+        {"id": "c_002", "name": "Bình", "age_group": "AGE_12_14",
+         "timezone": "Asia/Ho_Chi_Minh", "version": 1, "device_count": 2},
+        {"id": "c_003", "name": "Chi", "age_group": "UNDER_6",
+         "timezone": "Asia/Ho_Chi_Minh", "version": 1, "device_count": 0},
+        {"id": "c_004", "name": "Dũng", "age_group": "AGE_15_17",
+         "timezone": "Asia/Ho_Chi_Minh", "version": 1},
+    ],
+}
+khoa_da_dung = {}   # (email, Idempotency-Key) -> {"than": ..., "tra_ve": ...}
+cham_lan_sau = False
 
 cac_phien = {}      # ma_phien -> {"email", "csrf", "lan_cuoi"}
 dem_sai = {}        # IP -> {"so_lan", "khoa_den"}
@@ -178,6 +202,92 @@ def thong_tin_phu_huynh(request: Request):
     return {"id": tk["id"], "email": phien["email"], "display_name": tk["display_name"]}
 
 
+@app.patch("/api/v1/parents/me")
+def sua_phu_huynh(request: Request, du_lieu: dict = Body(...)):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    ten = str(du_lieu.get("display_name", "")).strip()
+    if not 1 <= len(ten) <= 64:
+        return loi_422([{"field": "display_name", "issue": "length 1-64"}])
+    tk = TAI_KHOAN[phien["email"]]
+    tk["display_name"] = ten
+    return {"id": tk["id"], "email": phien["email"], "display_name": ten}
+
+
+def loi_422(chi_tiet):
+    tra_ve = loi(422, "VALIDATION_FAILED", "Validation failed")
+    noi_dung = json.loads(tra_ve.body)
+    noi_dung["error"]["details"] = chi_tiet
+    return JSONResponse(status_code=422, content=noi_dung)
+
+
+@app.get("/api/v1/children")
+def danh_sach_con(request: Request, cursor: str = ""):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    tat_ca = cac_con.get(phien["email"], [])
+    try:
+        bat_dau = int(base64.urlsafe_b64decode(cursor.encode()).decode()) if cursor else 0
+    except ValueError:
+        return loi(400, "INVALID_CURSOR", "Invalid cursor")
+    trang = tat_ca[bat_dau:bat_dau + KICH_THUOC_TRANG]
+    ke_tiep = bat_dau + KICH_THUOC_TRANG
+    # cursor là chuỗi "mờ": Dashboard không cần biết bên trong là gì
+    next_cursor = (base64.urlsafe_b64encode(str(ke_tiep).encode()).decode()
+                   if ke_tiep < len(tat_ca) else None)
+    return {"items": trang, "next_cursor": next_cursor}
+
+
+@app.post("/api/v1/children")
+def tao_con(request: Request, du_lieu: dict = Body(...)):
+    global cham_lan_sau
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    khoa = request.headers.get("idempotency-key")
+    if not khoa:
+        return loi(400, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header required")
+
+    # Cùng khóa đã dùng: trả lại đúng kết quả cũ, KHÔNG tạo thêm
+    da_dung = khoa_da_dung.get((phien["email"], khoa))
+    if da_dung is not None:
+        if da_dung["than"] != du_lieu:
+            return loi(409, "IDEMPOTENCY_KEY_REUSED", "Key reused with different body")
+        ghi_log(request, f"Idempotency-Key {khoa[:8]}… đã dùng: trả lại kết quả cũ, không tạo trùng")
+        return JSONResponse(status_code=201, content=da_dung["tra_ve"])
+
+    ten = str(du_lieu.get("name", "")).strip()
+    chi_tiet = []
+    if not 1 <= len(ten) <= 64:
+        chi_tiet.append({"field": "name", "issue": "length 1-64"})
+    if du_lieu.get("age_group") not in NHOM_TUOI:
+        chi_tiet.append({"field": "age_group", "issue": "invalid enum"})
+    if du_lieu.get("timezone") not in MUI_GIO:
+        chi_tiet.append({"field": "timezone", "issue": "unknown IANA timezone"})
+    if chi_tiet:
+        return loi_422(chi_tiet)
+
+    danh_sach = cac_con.setdefault(phien["email"], [])
+    con = {"id": f"c_{secrets.token_hex(3)}", "name": ten,
+           "age_group": du_lieu["age_group"], "timezone": du_lieu["timezone"],
+           "version": 1, "device_count": 0}
+    danh_sach.append(con)
+    khoa_da_dung[(phien["email"], khoa)] = {"than": du_lieu, "tra_ve": con}
+    ghi_log(request, f"tạo hồ sơ {ten} (Idempotency-Key {khoa[:8]}…)")
+
+    if cham_lan_sau:
+        # Giả lập: server đã tạo xong nhưng câu trả lời bị chậm/mất trên đường về
+        cham_lan_sau = False
+        time.sleep(12)
+    return JSONResponse(status_code=201, content=con)
+
+
 # ---- Đường dẫn chỉ để test, server thật KHÔNG có ----
 
 @app.get("/test/het-phien")
@@ -200,6 +310,14 @@ def test_bat_doi_mat_khau():
     # Giả lập admin cấp lại mật khẩu tạm: phụ huynh Test phải đổi mật khẩu
     TAI_KHOAN["phuhuynh@test.vn"]["must_change_password"] = True
     return {"phuhuynh@test.vn": "phải đổi mật khẩu"}
+
+
+@app.get("/test/cham-lan-sau")
+def test_cham_lan_sau():
+    # Lần tạo hồ sơ kế tiếp: server vẫn tạo, nhưng trả lời sau 12 giây (Dashboard chờ tối đa 10)
+    global cham_lan_sau
+    cham_lan_sau = True
+    return {"lan_tao_ke_tiep": "trả lời chậm 12 giây"}
 
 
 if __name__ == "__main__":

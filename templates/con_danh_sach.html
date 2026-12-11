@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Hồ sơ của con{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/">← Trang chính</a></p>
+
+<div class="hop">
+  <h1>Hồ sơ của con</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  {% if cac_con %}
+  <ul class="danh-sach">
+    {% for con in cac_con %}
+    <li>
+      <strong>{{ con.name }}</strong>
+      <span>{{ nhom_tuoi.get(con.age_group, con.age_group) }} · {{ con.timezone }}</span>
+      <span>Thiết bị:
+        {% if con.get("device_count") is not none %}{{ con.device_count }}{% else %}Chưa có dữ liệu{% endif %}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>Chưa có hồ sơ nào.</p>
+  {% endif %}
+
+  <p class="phan-trang">
+    {% if dang_o_trang_sau %}<a href="/con">« Về trang đầu</a>{% endif %}
+    {% if next_cursor %}<a href="/con?cursor={{ next_cursor | urlencode }}">Trang sau »</a>{% endif %}
+  </p>
+
+  <a class="nut" href="/con/them">+ Thêm hồ sơ trẻ</a>
+</div>
+{% endblock %}

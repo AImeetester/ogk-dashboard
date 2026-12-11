@@ -69,3 +69,47 @@ button:disabled {
   background: #9bb8e8;
   cursor: not-allowed;
 }
+
+select {
+  width: 100%;
+  padding: 10px;
+  font-size: 16px;
+  border: 1px solid #bbb;
+  border-radius: 6px;
+  background: white;
+}
+
+.o-loi { border: 2px solid #d93025; }
+
+.loi-o {
+  color: #d93025;
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+
+.menu { padding-left: 20px; line-height: 2; }
+
+.ghi-chu { color: #666; font-size: 14px; }
+
+.danh-sach { list-style: none; padding: 0; }
+
+.danh-sach li {
+  border-bottom: 1px solid #eee;
+  padding: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phan-trang { display: flex; justify-content: space-between; }
+
+a.nut {
+  display: block;
+  text-align: center;
+  margin-top: 16px;
+  padding: 12px;
+  background: #1f6feb;
+  color: white;
+  border-radius: 6px;
+  text-decoration: none;
+}

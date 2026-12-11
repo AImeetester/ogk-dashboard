@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Tài khoản{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/">← Trang chính</a></p>
+
+<form class="hop" method="post" action="/tai-khoan">
+  <h1>Tài khoản của tôi</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <p>Email: {{ phu_huynh.email }}</p>
+
+  <label for="display_name">Tên hiển thị</label>
+  <input id="display_name" name="display_name" value="{{ ten_dang_nhap }}"
+         maxlength="64" {% if loi_o.display_name %}class="o-loi"{% endif %}>
+  {% if loi_o.display_name %}<p class="loi-o">{{ loi_o.display_name }}</p>{% endif %}
+
+  <button type="submit">Lưu</button>
+</form>
+{% endblock %}
