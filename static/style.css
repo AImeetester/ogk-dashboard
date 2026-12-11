@@ -1,0 +1,60 @@
+/* Giao diện đơn giản, dùng được trên điện thoại (đề mục 2.2) */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #f4f6f8;
+  color: #222;
+}
+
+.dau-trang {
+  background: #1f6feb;
+  color: white;
+  padding: 12px 16px;
+  font-weight: bold;
+}
+
+.noi-dung {
+  max-width: 480px;
+  margin: 24px auto;
+  padding: 0 16px;
+}
+
+.hop {
+  background: white;
+  border-radius: 8px;
+  padding: 20px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+}
+
+.hop h1 { margin-top: 0; font-size: 22px; }
+
+label { display: block; margin: 12px 0 4px; }
+
+input {
+  width: 100%;
+  padding: 10px;
+  font-size: 16px;   /* 16px để điện thoại không tự phóng to khi bấm vào ô */
+  border: 1px solid #bbb;
+  border-radius: 6px;
+}
+
+button {
+  margin-top: 16px;
+  width: 100%;
+  padding: 12px;
+  font-size: 16px;
+  background: #1f6feb;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.thong-bao {
+  background: #fff4e5;
+  border: 1px solid #f0b46c;
+  padding: 10px;
+  border-radius: 6px;
+}
