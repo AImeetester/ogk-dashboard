@@ -30,18 +30,28 @@
   {% if loi_o.age_band %}<p class="loi-o">{{ loi_o.age_band }}</p>{% endif %}
 
   <label for="time_zone">Múi giờ</label>
-  <input id="time_zone" name="time_zone" value="{{ gia_tri.time_zone or '' }}"
-         {% if loi_o.time_zone %}class="o-loi"{% endif %}>
+  <select id="time_zone" name="time_zone" {% if loi_o.time_zone %}class="o-loi"{% endif %}>
+    {% for ma, ten in mui_gio.items() %}
+    <option value="{{ ma }}" {% if gia_tri.time_zone == ma %}selected{% endif %}>{{ ten }}</option>
+    {% endfor %}
+  </select>
   {% if loi_o.time_zone %}<p class="loi-o">{{ loi_o.time_zone }}</p>{% endif %}
 
   <button type="submit">Tạo hồ sơ</button>
 </form>
 
+{% if lan_dau %}
 <script>
-  // Múi giờ mặc định = múi giờ của trình duyệt (chỉ điền khi ô đang trống)
+  // Mặc định là Việt Nam. Nếu trình duyệt ở múi giờ khác có trong danh sách thì chọn theo trình duyệt.
+  // Windows gộp "Bangkok, Hanoi, Jakarta" làm một, nên máy ở Việt Nam thường báo Asia/Bangkok:
+  // các múi giờ cùng UTC+7 này vẫn giữ Việt Nam. Asia/Saigon là tên cũ của Asia/Ho_Chi_Minh.
   const oMuiGio = document.getElementById("time_zone");
-  if (!oMuiGio.value) {
-    oMuiGio.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const cuaTrinhDuyet = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const giongVietNam = ["Asia/Saigon", "Asia/Bangkok", "Asia/Jakarta"];
+  const coTrongDanhSach = [...oMuiGio.options].some(o => o.value === cuaTrinhDuyet);
+  if (coTrongDanhSach && !giongVietNam.includes(cuaTrinhDuyet)) {
+    oMuiGio.value = cuaTrinhDuyet;
   }
 </script>
+{% endif %}
 {% endblock %}

@@ -17,7 +17,7 @@
     {% for con in cac_con %}
     <li>
       <strong>{{ con.display_name }}</strong>
-      <span>{{ nhom_tuoi.get(con.age_band, con.age_band) }} · {{ con.time_zone }}</span>
+      <span>{{ nhom_tuoi.get(con.age_band, con.age_band) }} · {{ mui_gio.get(con.time_zone, con.time_zone) }}</span>
       <span>Thiết bị:
         {% if con.get("device_count") is not none %}{{ con.device_count }}{% else %}Chưa có dữ liệu{% endif %}
       </span>

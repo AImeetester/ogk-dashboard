@@ -42,8 +42,10 @@ TAI_KHOAN = {
 KICH_THUOC_TRANG = 3    # nhỏ để dễ thấy phân trang khi test (server thật lớn hơn)
 NHOM_TUOI = {"UNDER_6", "AGE_6_11", "AGE_12_14", "AGE_15_17"}
 # Server thật kiểm tra đủ danh sách múi giờ IANA; API giả chỉ biết vài múi giờ hay gặp
-MUI_GIO = {"Asia/Ho_Chi_Minh", "Asia/Saigon", "Asia/Bangkok", "Asia/Singapore",
-           "Asia/Tokyo", "Europe/London", "America/New_York", "UTC"}
+MUI_GIO = {"Asia/Ho_Chi_Minh", "Asia/Saigon", "Asia/Bangkok", "Asia/Jakarta",
+           "Asia/Singapore", "Asia/Kuala_Lumpur", "Asia/Manila", "Asia/Shanghai",
+           "Asia/Seoul", "Asia/Tokyo", "Australia/Sydney", "Europe/London",
+           "Europe/Berlin", "America/New_York", "America/Los_Angeles", "UTC"}
 
 def bay_gio():
     """Thời gian RFC 3339, giờ UTC (đúng định dạng của server)."""

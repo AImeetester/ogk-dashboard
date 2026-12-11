@@ -54,12 +54,32 @@ NHOM_TUOI = {
     "AGE_15_17": "15–17 tuổi",
 }
 
+# Danh sách múi giờ cho phụ huynh chọn (tài liệu API: "nên cho người dùng chọn từ danh sách").
+# Giá trị gửi server là tên IANA; chữ hiện lên là tên nước cho dễ hiểu.
+MUI_GIO = {
+    "Asia/Ho_Chi_Minh": "Việt Nam (UTC+7)",
+    "Asia/Bangkok": "Thái Lan (UTC+7)",
+    "Asia/Jakarta": "Indonesia - Jakarta (UTC+7)",
+    "Asia/Singapore": "Singapore (UTC+8)",
+    "Asia/Kuala_Lumpur": "Malaysia (UTC+8)",
+    "Asia/Manila": "Philippines (UTC+8)",
+    "Asia/Shanghai": "Trung Quốc (UTC+8)",
+    "Asia/Seoul": "Hàn Quốc (UTC+9)",
+    "Asia/Tokyo": "Nhật Bản (UTC+9)",
+    "Australia/Sydney": "Úc - Sydney (UTC+10/+11)",
+    "Europe/London": "Anh (UTC+0/+1)",
+    "Europe/Berlin": "Đức (UTC+1/+2)",
+    "America/New_York": "Mỹ - New York (UTC-5/-4)",
+    "America/Los_Angeles": "Mỹ - Los Angeles (UTC-8/-7)",
+}
+MUI_GIO_MAC_DINH = "Asia/Ho_Chi_Minh"
+
 # Lời nhắn cho lỗi 422 theo TÊN Ô (details[].field), không dùng message tiếng Anh của server.
 # Tên ô đúng theo openapi.yaml: display_name, age_band, time_zone
 LOI_THEO_O = {
     "display_name": "Tên phải dài 1–64 ký tự.",
     "age_band": "Hãy chọn nhóm tuổi.",
-    "time_zone": "Múi giờ không hợp lệ (ví dụ: Asia/Ho_Chi_Minh).",
+    "time_zone": "Hãy chọn múi giờ trong danh sách.",
 }
 
 
@@ -460,16 +480,17 @@ def danh_sach_con(request: Request, cursor: str = "", ly_do: str = ""):
     return templates.TemplateResponse(
         request, "con_danh_sach.html",
         {"cac_con": du_lieu.get("items", []), "next_cursor": du_lieu.get("next_cursor"),
-         "dang_o_trang_sau": bool(cursor), "nhom_tuoi": NHOM_TUOI,
+         "dang_o_trang_sau": bool(cursor), "nhom_tuoi": NHOM_TUOI, "mui_gio": MUI_GIO,
          "thong_bao": THONG_BAO.get(ly_do)},
     )
 
 
-def trang_them_con(request, khoa, gia_tri=None, thong_bao=None, loi_o=None):
+def trang_them_con(request, khoa, gia_tri=None, thong_bao=None, loi_o=None, lan_dau=False):
     return templates.TemplateResponse(
         request, "con_them.html",
-        {"khoa": khoa, "gia_tri": gia_tri or {}, "thong_bao": thong_bao,
-         "loi_o": loi_o or {}, "nhom_tuoi": NHOM_TUOI},
+        {"khoa": khoa, "gia_tri": gia_tri or {"time_zone": MUI_GIO_MAC_DINH},
+         "thong_bao": thong_bao, "loi_o": loi_o or {}, "nhom_tuoi": NHOM_TUOI,
+         "mui_gio": MUI_GIO, "lan_dau": lan_dau},
     )
 
 
@@ -477,7 +498,7 @@ def trang_them_con(request, khoa, gia_tri=None, thong_bao=None, loi_o=None):
 def form_them_con(request: Request):
     can_phu_huynh(request)
     # Mỗi lần mở form = một lần "bấm Tạo" mới = một Idempotency-Key mới
-    return trang_them_con(request, khoa=str(uuid.uuid4()))
+    return trang_them_con(request, khoa=str(uuid.uuid4()), lan_dau=True)
 
 
 @app.post("/con/them")
@@ -504,7 +525,7 @@ def them_con(
         loi_o["display_name"] = LOI_THEO_O["display_name"]
     if gia_tri["age_band"] not in NHOM_TUOI:
         loi_o["age_band"] = LOI_THEO_O["age_band"]
-    if not gia_tri["time_zone"]:
+    if gia_tri["time_zone"] not in MUI_GIO:
         loi_o["time_zone"] = LOI_THEO_O["time_zone"]
     if loi_o:
         return trang_them_con(request, khoa, gia_tri, loi_o=loi_o)
