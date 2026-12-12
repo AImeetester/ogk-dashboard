@@ -1,6 +1,6 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
-# Đã có: B2–B8 (đăng nhập, tài khoản, hồ sơ trẻ, mã ghép, thiết bị, kiểm tra server). Xem README.md
+# Đã có: B2–B9 (đăng nhập, tài khoản, hồ sơ trẻ, mã ghép, thiết bị, chính sách, luật chặn, lệnh khẩn, yêu cầu, báo cáo). Xem README.md
 # Khớp Tài liệu tích hợp API v2 + openapi.yaml (Contract Pack v1.3.8)
 
 import http.cookiejar
@@ -8,8 +8,9 @@ import os
 import re
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 import uvicorn
@@ -1494,6 +1495,129 @@ def tra_loi_yeu_cau(request: Request, child_id: str, request_id: str,
     else:
         return trang_loi(request, tra_ve)
     return RedirectResponse(f"/con/{child_id}/yeu-cau?ly_do={ly_do}", status_code=303)
+
+
+# ---- Báo cáo (B9e, F3): thời lượng theo ngày / tuần, top 10 ứng dụng, top 10 tên miền, số lần bị chặn ----
+
+THU_NGAN = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
+GHI_CHU_BAO_CAO = {
+    "SUM_COUNTS_SIMULTANEOUS_USE_TWICE":
+        "Con có nhiều máy: nếu dùng hai máy cùng lúc thì thời gian được cộng cả hai, "
+        "nên tổng có thể lớn hơn thời gian thực tế. Hạn mức tính riêng cho từng máy, "
+        "nên tổng của các máy có thể dài hơn thanh xám.",
+}
+
+
+def hom_nay_cua_con(con):
+    """Ngày hôm nay theo múi giờ của con (server tính báo cáo theo ngày của con).
+    Máy Windows thiếu dữ liệu múi giờ (chưa cài tzdata) thì tạm dùng giờ Việt Nam."""
+    try:
+        mui = ZoneInfo(con.get("time_zone") or MUI_GIO_MAC_DINH)
+    except (ZoneInfoNotFoundError, ValueError):
+        mui = GIO_VN
+    return datetime.now(mui).date()
+
+
+def khoang_ngay(con, kieu):
+    """kieu 'ngay': 7 ngày gần nhất. kieu 'tuan': 8 tuần gần nhất (tính từ thứ Hai, dưới giới hạn 92 ngày)."""
+    den = hom_nay_cua_con(con)
+    if kieu == "tuan":
+        tu = den - timedelta(days=den.weekday()) - timedelta(weeks=7)
+    else:
+        tu = den - timedelta(days=6)
+    return tu, den
+
+
+def gio_ngan(giay):
+    """Viết tắt cho bảng báo cáo: 8040 -> '2g14p', 10800 -> '3g', 2700 -> '45p'."""
+    gio, phut = divmod(int(giay or 0) // 60, 60)
+    if gio and phut:
+        return f"{gio}g{phut}p"
+    return f"{gio}g" if gio else f"{phut}p"
+
+
+templates.env.globals.update(gio_ngan=gio_ngan)
+
+
+def nhan_cot(chuoi_ngay, kieu):
+    d = date.fromisoformat(chuoi_ngay)
+    if kieu == "tuan":
+        return f"Tuần từ {d:%d/%m}"
+    return f"{THU_NGAN[d.weekday()]} {d:%d/%m}"
+
+
+@app.get("/con/{child_id}/bao-cao")
+def trang_bao_cao(request: Request, child_id: str, kieu: str = "ngay"):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if kieu not in ("ngay", "tuan"):
+        kieu = "ngay"
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+
+    tu, den = khoang_ngay(con, kieu)
+    khoang = {"from": tu.isoformat(), "to": den.isoformat()}
+    goc = f"/children/{child_id}/reports"
+    # 4 báo cáo dùng cùng một khoảng ngày; báo cáo nào lỗi thì hiện trang lỗi (có request_id)
+    ket_qua = {}
+    for ten, duong, them in (("thoi_luong", "screen-time",
+                              {"period": "weekly" if kieu == "tuan" else "daily"}),
+                             ("ung_dung", "top-applications", {}),
+                             ("ten_mien", "top-domains", {}),
+                             ("bi_chan", "blocked-counts", {})):
+        tra_ve = goi_api_dang_nhap(request, "GET", f"{goc}/{duong}", params={**khoang, **them})
+        if tra_ve.status_code == 404:
+            raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+        if tra_ve.status_code != 200:
+            return trang_loi(request, tra_ve)
+        ket_qua[ten] = tra_ve.json()
+
+    ten_may = {}
+    tra_ve_tb = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/devices")
+    if tra_ve_tb.status_code == 200:
+        ten_may = {tb["id"]: tb["name"] for tb in tra_ve_tb.json()}
+
+    # Biểu đồ cột ngang: thanh xanh = đã dùng, thanh xám phía sau = hạn mức của ngày.
+    # Mọi dòng dùng chung một thang đo (giá trị lớn nhất của cả "đã dùng" lẫn "hạn mức"),
+    # nên ngày hạn mức 3g có thanh xám dài hơn ngày 2g, và dùng quá hạn mức thì xanh dài hơn xám.
+    dong = ket_qua["thoi_luong"].get("rows", [])
+    cot = []
+    for r in dong:
+        han = [p.get("quota_sec") for p in r.get("per_device", []) if p.get("quota_sec") is not None]
+        tung_may = [f"{ten_may.get(p.get('device_id'), 'Máy đã gỡ')}: {gio_ngan(p.get('used_sec'))}"
+                    for p in r.get("per_device", [])]
+        cot.append({"nhan": nhan_cot(r["bucket_start"], kieu),
+                    "giay": r.get("sum_of_devices_sec") or 0,
+                    "han_muc": han[0] if kieu == "ngay" and han else None,
+                    "tung_may": "\n".join(tung_may)})
+    thang_do = max([c["giay"] for c in cot] + [c["han_muc"] or 0 for c in cot] + [1])
+    for c in cot:
+        c["phan_tram"] = round(c["giay"] * 100 / thang_do)
+        c["phan_tram_han"] = round((c["han_muc"] or 0) * 100 / thang_do)
+
+    # Số lần bị chặn: theo ngày; xem theo tuần thì cộng dồn vào tuần chứa ngày đó
+    bi_chan = {}
+    for r in ket_qua["bi_chan"].get("rows", []):
+        d = date.fromisoformat(r["date"])
+        khoa = (d - timedelta(days=d.weekday())).isoformat() if kieu == "tuan" else r["date"]
+        o = bi_chan.setdefault(khoa, {"nhan": nhan_cot(khoa, kieu), "ung_dung": 0, "trang_web": 0})
+        o["ung_dung"] += r.get("blocked_app_events") or 0
+        o["trang_web"] += r.get("blocked_domain_events") or 0
+    tong = ket_qua["bi_chan"].get("totals") or {
+        "blocked_app_events": sum(o["ung_dung"] for o in bi_chan.values()),
+        "blocked_domain_events": sum(o["trang_web"] for o in bi_chan.values())}
+
+    return templates.TemplateResponse(request, "bao_cao.html", {
+        "con": con, "kieu": kieu, "tu": tu, "den": den, "cot": cot, "mui_gio": MUI_GIO,
+        "tong_giay": sum(c["giay"] for c in cot),
+        "ghi_chu": [GHI_CHU_BAO_CAO.get(n, n) for n in ket_qua["thoi_luong"].get("notes", [])],
+        "ung_dung": ket_qua["ung_dung"].get("items", []),
+        "ten_mien": ket_qua["ten_mien"].get("items", []),
+        "bi_chan": list(bi_chan.values()), "tong_chan": tong,
+    })
 
 
 if __name__ == "__main__":

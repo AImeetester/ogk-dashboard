@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Báo cáo của {{ con.display_name }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<div class="hop">
+  <h1>Báo cáo của {{ con.display_name }}</h1>
+
+  <p>
+    {% if kieu == "tuan" %}
+    <a href="/con/{{ con.id }}/bao-cao">Xem theo ngày</a> · <strong>Theo tuần</strong>
+    {% else %}
+    <strong>Theo ngày</strong> · <a href="/con/{{ con.id }}/bao-cao?kieu=tuan">Xem theo tuần</a>
+    {% endif %}
+  </p>
+  <p class="ghi-chu">Từ {{ tu.strftime("%d/%m/%Y") }} đến {{ den.strftime("%d/%m/%Y") }}
+     ({{ "8 tuần" if kieu == "tuan" else "7 ngày" }} gần nhất), theo múi giờ của con:
+     {{ mui_gio.get(con.time_zone, con.time_zone) }}.
+     Con cũng xem được cùng số liệu này trên máy (biểu tượng OpenGuard Kids).</p>
+
+  <h2>Thời gian dùng máy</h2>
+  {% if cot and tong_giay %}
+  <table class="bang-cot">
+    <tr>
+      <th>{{ "Tuần" if kieu == "tuan" else "Ngày" }}</th>
+      <th colspan="2" class="giua">Sử dụng</th>
+      {% if kieu == "ngay" %}<th class="phai">Hạn mức</th>{% endif %}
+    </tr>
+    {% for c in cot %}
+    <tr title="{{ c.tung_may }}">
+      <td>{{ c.nhan }}</td>
+      <td class="o-cot">
+        <!-- 2 thanh chồng lên nhau: xám phía sau = hạn mức, xanh phía trước = đã dùng -->
+        <span class="hai-thanh">
+          {% if c.han_muc is not none %}<progress class="cot cot-han" max="100" value="{{ c.phan_tram_han }}">Hạn mức {{ gio_ngan(c.han_muc) }}</progress>{% endif %}
+          <progress class="cot cot-dung" max="100" value="{{ c.phan_tram }}">Đã dùng {{ gio_ngan(c.giay) }}</progress>
+        </span>
+      </td>
+      <td class="so-dung">{{ gio_ngan(c.giay) }}</td>
+      {% if kieu == "ngay" %}<td class="so-han">{{ gio_ngan(c.han_muc) if c.han_muc is not none else "—" }}</td>{% endif %}
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="ghi-chu">Tổng: {{ gio_ngan(tong_giay) }}.{% if kieu == "ngay" %} Thanh xanh là thời gian đã dùng, phần xám là
+     hạn mức còn lại; xanh dài hơn xám là con đã dùng quá hạn mức (ví dụ được cộng thêm giờ).{% endif %}
+     Rê chuột lên một dòng để xem từng máy.</p>
+  {% for g in ghi_chu %}<p class="ghi-chu">{{ g }}</p>{% endfor %}
+  {% else %}
+  <p>Chưa có số liệu trong khoảng này (con chưa dùng máy, hoặc chưa ghép máy nào).</p>
+  {% endif %}
+
+  <h2>10 ứng dụng chạy lâu nhất</h2>
+  {% if ung_dung %}
+  <table class="bang-so">
+    <tr><th>Ứng dụng</th><th>Thời gian chạy</th><th>Số lần mở</th></tr>
+    {% for u in ung_dung %}
+    <tr><td>{{ u.application }}</td><td>{{ gio_ngan(u.running_time_sec) }}</td><td>{{ u.launches or 0 }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="ghi-chu">Đây là thời gian ứng dụng <strong>đang chạy</strong>, không phải thời gian con nhìn màn hình.
+     Nhiều ứng dụng có thể chạy cùng lúc, nên cộng lại có thể nhiều hơn thời gian dùng máy.</p>
+  {% else %}
+  <p>Chưa có số liệu.</p>
+  {% endif %}
+
+  <h2>10 trang web vào nhiều nhất</h2>
+  {% if ten_mien %}
+  <table class="bang-so">
+    <tr><th>Trang web</th><th>Số lần truy cập</th></tr>
+    {% for d in ten_mien %}
+    <tr><td>{{ d.domain }}</td><td>{{ d.lookups or 0 }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="ghi-chu">Số lần là <strong>ước lượng</strong> (đếm số lần máy tra tên trang web), không phải thời gian
+     con ở lại trang. Phần mềm chỉ lưu tên trang, không lưu địa chỉ đầy đủ hay nội dung con xem.</p>
+  {% else %}
+  <p>Chưa có số liệu.</p>
+  {% endif %}
+
+  <h2>Số lần bị chặn</h2>
+  <p>Tổng: <strong>{{ tong_chan.blocked_app_events or 0 }}</strong> lần chặn ứng dụng,
+     <strong>{{ tong_chan.blocked_domain_events or 0 }}</strong> lần chặn trang web.</p>
+  {% if bi_chan %}
+  <table class="bang-so">
+    <tr><th>{{ "Tuần" if kieu == "tuan" else "Ngày" }}</th><th>Ứng dụng</th><th>Trang web</th></tr>
+    {% for b in bi_chan %}
+    <tr><td>{{ b.nhan }}</td><td>{{ b.ung_dung }}</td><td>{{ b.trang_web }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

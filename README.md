@@ -165,6 +165,7 @@ location / {
 | F1 hạn mức ngày thường / cuối tuần, lịch tuần 7 × 48 ô | `/con/<id>/gio-dung-may`: lưu phiên bản mới của chính sách (`expected_version`, 409), giữ nguyên các phần khác của chính sách |
 | F2 luật chặn: 6 nhóm nội dung, SafeSearch, luật ứng dụng, luật tên miền, trang miễn chặn | `/con/<id>/luat-chan`: mỗi phần lưu thành phiên bản chính sách mới; lỗi theo `details[].issue` (`EXEMPTION_CONFLICT`, `DUPLICATE`…), cảnh báo `EXEMPTION_PRESERVED` |
 | F3, NT3 duyệt yêu cầu của trẻ (xin thêm 15 phút, báo chặn nhầm trang) | `/con/<id>/yeu-cau`: Đồng ý / Từ chối kèm lời nhắn; xử lý 409 `REQUEST_ALREADY_RESOLVED`, `REQUEST_EXPIRED`, `TARGET_DEVICE_INACTIVE`; HTMX tự làm mới 60 giây (bỏ qua khi đang gõ lời nhắn) |
+| F3 báo cáo: thời lượng theo ngày và tuần, top 10 ứng dụng, top 10 tên miền, số lần bị chặn | `/con/<id>/bao-cao` (7 ngày) và `?kieu=tuan` (8 tuần): gọi 4 route `/children/<id>/reports/...` cùng khoảng ngày theo múi giờ của con; biểu đồ cột vẽ bằng HTML, không cần thư viện; ghi rõ ứng dụng là thời gian chạy, tên miền là số lần tra cứu (ước lượng) |
 | F4 lệnh khẩn: khóa ngay, mở khóa, cộng 15 phút | Nút trên từng máy ở `/con/<id>/thiet-bi`; `POST /devices/<id>/commands` kèm `Idempotency-Key`; hiện trạng thái lệnh gần nhất |
 | Mục 2.2 giao diện, dùng được trên điện thoại | `static/style.css`; trang lỗi hiện `request_id`; `/health/ready` khi mở trang đăng nhập |
 
@@ -174,10 +175,12 @@ Văn bản đồng ý v1 trong `templates/ma_ghep.html` phải khớp với màn
 
 - **IP trong nhật ký:** server chỉ lấy IP của bên kết nối trực tiếp, nên mọi phụ huynh đi qua Dashboard đều có chung IP của Dashboard. Ảnh hưởng: nhật ký kiểm toán (F4) ghi IP của Dashboard; giới hạn 20 lần đăng nhập / 15 phút / IP dùng chung cho mọi phụ huynh. Cách khắc phục: server tin `X-Forwarded-For` khi request đến từ Dashboard. Theo `openapi.yaml`, server có cấu hình `OGK_TRUSTED_PROXIES` cho việc này: thêm địa chỉ của Dashboard (ví dụ `127.0.0.1` nếu chạy cùng VPS và gọi API qua `http://127.0.0.1`) là xong, Dashboard không phải sửa gì.
 - **Phiên trong bộ nhớ:** khởi động lại app thì phụ huynh phải đăng nhập lại; chỉ chạy được 1 tiến trình.
-- **Chưa làm (B9):** báo cáo, nhật ký kiểm toán, xóa dữ liệu của trẻ. Một phần chờ server có route.
+- **Chưa làm (B9):** nhật ký kiểm toán, xóa dữ liệu của trẻ.
+- **Báo cáo chờ server:** theo Tài liệu tích hợp API v2, các route báo cáo thuộc "các story sau", server có thể chưa cài. Dashboard đã làm đúng `openapi.yaml` và thử với API giả; server chưa có thì trang báo cáo hiện trang lỗi kèm `request_id`.
+- **Múi giờ trên Windows:** máy Windows chưa cài gói `tzdata` thì Dashboard tính "hôm nay" theo giờ Việt Nam. Trên VPS Linux không bị.
 - **Không có trang quản trị** (nhóm đã chốt): tài khoản phụ huynh do server cấp.
 
-## Lưu ý cho người sửa code 
+## Lưu ý cho người sửa code
 
 1. Trang cần đăng nhập thì gọi API qua `goi_api_dang_nhap`, **không** gọi `http_api` trực tiếp: hàm này lo cookie, CSRF, thử lại khi `CSRF_FAILED`, hết phiên, bắt đổi mật khẩu.
 2. Xử lý lỗi theo `error.code` (và `details[].field` cho lỗi 422), **không** dựa vào `message` của server.

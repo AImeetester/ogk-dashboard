@@ -241,3 +241,27 @@ a.nut {
 .nut-lenh form { margin: 0; }
 .nut-lenh .nut-nho { color: #1f6feb; border-color: #1f6feb; }
 .nut-lenh .nut-lenh-lock { color: #d93025; border-color: #d93025; }
+
+/* Báo cáo (B9e): biểu đồ cột ngang vẽ bằng HTML, không cần thư viện */
+.bang-cot, .bang-so { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.bang-cot th { text-align: left; white-space: nowrap; padding: 4px 8px 4px 0; border-bottom: 1px solid #dde3ea; }
+.bang-cot td { padding: 4px 8px 4px 0; white-space: nowrap; }
+.bang-cot td:first-child { width: 1%; }
+.bang-cot td.o-cot { width: 55%; }
+/* Cột là thẻ <progress> (value = phần trăm trên thang đo chung): không cần style viết trong HTML.
+   Hai thanh chồng lên nhau: .cot-han (xám, hạn mức) nằm dưới, .cot-dung (xanh, đã dùng) nằm trên. */
+.hai-thanh { position: relative; display: block; height: 16px; }
+.cot { position: absolute; left: 0; top: 0; display: block; width: 100%; height: 16px;
+       border: none; background: transparent; appearance: none; -webkit-appearance: none; }
+.cot::-webkit-progress-bar { background: transparent; }
+.cot::-webkit-progress-value { border-radius: 3px; }
+.cot-dung::-webkit-progress-value { background: #1f6feb; }
+.cot-dung::-moz-progress-bar { background: #1f6feb; border-radius: 3px; }
+.cot-han::-webkit-progress-value { background: #939fac; }
+.cot-han::-moz-progress-bar { background: #939fac; border-radius: 3px; }
+.bang-cot th.giua { text-align: center; }
+.bang-cot td.so-dung { color: #1f6feb; font-weight: 600; }
+.bang-cot td.so-han { color: #939fac; }
+.bang-cot th.phai, .bang-cot td.so-han { text-align: right; padding-right: 0; }
+.bang-so th, .bang-so td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #dde3ea; }
+.bang-so td:not(:first-child), .bang-so th:not(:first-child) { text-align: right; }

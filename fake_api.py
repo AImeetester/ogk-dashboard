@@ -9,12 +9,13 @@
 #   admin@test.vn    / matkhau-admin-123   quản trị viên
 
 import base64
+import hashlib
 import re
 import json
 import secrets
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import uvicorn
 from fastapi import Body, FastAPI, Request
@@ -877,6 +878,161 @@ def luu_chinh_sach(request: Request, child_id: str, du_lieu: dict = Body(...)):
                              for tb in cac_thiet_bi if tb["child_id"] == child_id
                              and tb["status"] == "ACTIVE"],
     })
+
+
+# ==== Báo cáo (B9e, F3): số liệu GIẢ nhưng cố định theo (trẻ, ngày) để tải lại vẫn ra cùng số ====
+
+UNG_DUNG_MAU = ["chrome.exe", "minecraft.exe", "word.exe", "scratch.exe", "zoom.exe", "roblox.exe",
+                "msedge.exe", "excel.exe", "teams.exe", "spotify.exe", "geogebra.exe", "notepad.exe"]
+TEN_MIEN_MAU = ["youtube.com", "google.com", "wikipedia.org", "olm.vn", "scratch.mit.edu",
+                "facebook.com", "hocmai.vn", "tiktok.com", "zing.vn", "khanacademy.org", "roblox.com",
+                "github.com"]
+
+
+def so_gia(*khoa):
+    """Số 0..1 cố định cho cùng một bộ khóa (thay cho random, để mỗi lần tải lại không đổi)."""
+    h = hashlib.sha256("|".join(map(str, khoa)).encode()).digest()
+    return int.from_bytes(h[:4], "big") / 2**32
+
+
+def doc_ngay_bao_cao(request, can_period=False):
+    """Kiểm tra from/to (và period). Trả (from, to, period, None) hoặc (.., .., .., trả_về_lỗi)."""
+    q = request.query_params
+    chi_tiet = []
+    ngay = {}
+    for ten in ("from", "to"):
+        try:
+            ngay[ten] = date.fromisoformat(q.get(ten, ""))
+        except ValueError:
+            chi_tiet.append({"field": ten, "issue": "REQUIRED" if not q.get(ten) else "INVALID_FORMAT"})
+    period = q.get("period")
+    if can_period and period not in ("daily", "weekly"):
+        chi_tiet.append({"field": "period", "issue": "INVALID_ENUM"})
+    if not chi_tiet:
+        if ngay["to"] < ngay["from"]:
+            chi_tiet.append({"field": "to", "issue": "BEFORE_FROM"})
+        elif (ngay["to"] - ngay["from"]).days + 1 > 92:
+            chi_tiet.append({"field": "to", "issue": "RANGE_TOO_LONG"})
+    if chi_tiet:
+        return None, None, None, loi_422(chi_tiet)
+    return ngay["from"], ngay["to"], period, None
+
+
+def mo_bao_cao(request, child_id, can_period=False):
+    """Phần chung của 4 route báo cáo: đăng nhập, quyền, ngày. Trả (con, tu, den, period, lỗi)."""
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return None, None, None, None, loi(401, phien, "Not authenticated")
+    con = tim_con(phien["email"], child_id)
+    if con is None:
+        return None, None, None, None, loi(404, "NOT_FOUND", "Resource not found")
+    tu, den, period, loi_ngay = doc_ngay_bao_cao(request, can_period)
+    return con, tu, den, period, loi_ngay
+
+
+def cac_ngay(tu, den):
+    return [tu + timedelta(days=i) for i in range((den - tu).days + 1)]
+
+
+def may_cua_con(child_id):
+    """Máy có số liệu: đang hoạt động hoặc đã thu hồi (máy thu hồi vẫn còn số liệu cũ)."""
+    return [tb for tb in cac_thiet_bi if tb["child_id"] == child_id
+            and tb["status"] in ("ACTIVE", "REVOKED")]
+
+
+def phut_dung(child_id, device_id, ngay):
+    """Số giây máy đã dùng trong ngày (giả). Ngày tương lai hoặc đã bị xóa dữ liệu thì 0."""
+    if ngay > date.today() or da_xoa(child_id, ngay):
+        return 0
+    # Máy chính (đang online) 0..150 phút; máy phụ dùng ít hơn, 0..40 phút
+    toi_da = 150 if any(tb["id"] == device_id and tb["_online"] for tb in cac_thiet_bi) else 40
+    return int(so_gia("dung", device_id, ngay) * toi_da) * 60
+
+
+@app.get("/api/v1/children/{child_id}/reports/screen-time")
+def bao_cao_thoi_luong(request: Request, child_id: str):
+    con, tu, den, period, loi_ = mo_bao_cao(request, child_id, can_period=True)
+    if loi_:
+        return loi_
+    may = may_cua_con(child_id)
+    nd = lay_chinh_sach(child_id)["content"]
+    rows = []
+    if period == "daily":
+        for ngay in cac_ngay(tu, den):
+            han = (nd["weekend_quota_min"] if ngay.weekday() >= 5 else nd["weekday_quota_min"]) * 60
+            per = [{"device_id": tb["id"], "used_sec": phut_dung(child_id, tb["id"], ngay),
+                    "quota_sec": han} for tb in may]
+            rows.append({"bucket_start": ngay.isoformat(), "per_device": per,
+                         "sum_of_devices_sec": sum(p["used_sec"] for p in per)})
+    else:   # weekly: mỗi dòng bắt đầu từ thứ Hai, chỉ cộng các ngày nằm trong [from, to]
+        dau = tu - timedelta(days=tu.weekday())
+        while dau <= den:
+            ngay_tuan = [d for d in cac_ngay(dau, dau + timedelta(days=6)) if tu <= d <= den]
+            per = [{"device_id": tb["id"],
+                    "used_sec": sum(phut_dung(child_id, tb["id"], d) for d in ngay_tuan),
+                    "quota_sec": None} for tb in may]
+            rows.append({"bucket_start": dau.isoformat(), "per_device": per,
+                         "sum_of_devices_sec": sum(p["used_sec"] for p in per)})
+            dau += timedelta(days=7)
+    return {"child_id": child_id, "period": period, "from": tu.isoformat(), "to": den.isoformat(),
+            "time_zone": con["time_zone"], "rows": rows,
+            "notes": ["SUM_COUNTS_SIMULTANEOUS_USE_TWICE"] if len(may) > 1 else []}
+
+
+def cong_theo_ten(child_id, tu, den, danh_sach, loai, he_so):
+    """Cộng số liệu giả của từng tên trong khoảng ngày, bỏ ngày đã xóa dữ liệu, lấy top 10."""
+    if not may_cua_con(child_id):
+        return []
+    tong = {}
+    for ngay in cac_ngay(tu, min(den, date.today())):
+        if da_xoa(child_id, ngay):
+            continue
+        for ten in danh_sach:
+            tong[ten] = tong.get(ten, 0) + int(so_gia(loai, child_id, ten, ngay) ** 2 * he_so)
+    return sorted([(ten, so) for ten, so in tong.items() if so > 0], key=lambda x: -x[1])[:10]
+
+
+@app.get("/api/v1/children/{child_id}/reports/top-applications")
+def bao_cao_ung_dung(request: Request, child_id: str):
+    con, tu, den, _, loi_ = mo_bao_cao(request, child_id)
+    if loi_:
+        return loi_
+    top = cong_theo_ten(child_id, tu, den, UNG_DUNG_MAU, "app", 3600)
+    return {"metric": "APPLICATION_RUNNING_TIME_SEC",
+            "items": [{"application": ten, "running_time_sec": so,
+                       "launches": max(1, so // 1500)} for ten, so in top]}
+
+
+@app.get("/api/v1/children/{child_id}/reports/top-domains")
+def bao_cao_ten_mien(request: Request, child_id: str):
+    con, tu, den, _, loi_ = mo_bao_cao(request, child_id)
+    if loi_:
+        return loi_
+    top = cong_theo_ten(child_id, tu, den, TEN_MIEN_MAU, "dns", 60)
+    return {"metric": "DNS_LOOKUP_COUNT",
+            "items": [{"domain": ten, "lookups": so} for ten, so in top]}
+
+
+@app.get("/api/v1/children/{child_id}/reports/blocked-counts")
+def bao_cao_bi_chan(request: Request, child_id: str):
+    con, tu, den, _, loi_ = mo_bao_cao(request, child_id)
+    if loi_:
+        return loi_
+    co_may = bool(may_cua_con(child_id))
+    rows = []
+    for ngay in cac_ngay(tu, den):
+        co_so = co_may and ngay <= date.today() and not da_xoa(child_id, ngay)
+        rows.append({"date": ngay.isoformat(),
+                     "blocked_app_events": int(so_gia("ca", child_id, ngay) * 5) if co_so else 0,
+                     "blocked_domain_events": int(so_gia("cd", child_id, ngay) * 9) if co_so else 0})
+    return {"rows": rows, "totals": {
+        "blocked_app_events": sum(r["blocked_app_events"] for r in rows),
+        "blocked_domain_events": sum(r["blocked_domain_events"] for r in rows)}}
+
+
+def da_xoa(child_id, ngay):
+    """Ngày này của trẻ đã bị phụ huynh xóa dữ liệu chưa (phần xóa dữ liệu làm sau, tạm luôn False)."""
+    return False
 
 
 @app.get("/api/v1/health/ready")
