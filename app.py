@@ -1,9 +1,10 @@
 # OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
 # Người viết: Nguyễn Ngọc Phương Vy
-# Bước B4–B7: tài khoản phụ huynh, hồ sơ trẻ, mã ghép, quản lý thiết bị
+# Đã có: B2–B8 (đăng nhập, tài khoản, hồ sơ trẻ, mã ghép, thiết bị, kiểm tra server). Xem README.md
 # Khớp Tài liệu tích hợp API v2 + openapi.yaml (Contract Pack v1.3.8)
 
 import http.cookiejar
+import os
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -16,16 +17,20 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-DIA_CHI = "127.0.0.1"   # chỉ máy này mở được; lên VPS thì nginx đứng trước
-CONG = 8001
+# ---- Cấu hình: đọc từ biến môi trường, không có thì dùng giá trị mặc định khi phát triển ----
+# Triển khai thật chỉ cần đặt biến môi trường, KHÔNG sửa code (xem README.md, mục Triển khai).
+#   OGK_API_GOC        địa chỉ API của server (mặc định: API giả trên máy mình)
+#   OGK_COOKIE_SECURE  "1" khi trang chạy qua HTTPS (cookie chỉ gửi qua HTTPS)
+#   OGK_DIA_CHI        địa chỉ lắng nghe (mặc định 127.0.0.1: chỉ máy này / nginx gọi được)
+#   OGK_CONG           cổng (mặc định 8001)
+# Server thật: https://api.openguardkids.com/api/v1 (địa chỉ sslip.io cũ đã ngừng từ 10/12)
+API_GOC = os.environ.get("OGK_API_GOC", "http://127.0.0.1:8002/api/v1").rstrip("/")
+COOKIE_SECURE = os.environ.get("OGK_COOKIE_SECURE", "0") == "1"
+DIA_CHI = os.environ.get("OGK_DIA_CHI", "127.0.0.1")
+CONG = int(os.environ.get("OGK_CONG", "8001"))
+
 THU_MUC = Path(__file__).parent
-
-# Địa chỉ API: API giả khi phát triển, đổi sang staging khi có tài khoản test
-API_GOC = "http://127.0.0.1:8002/api/v1"
-# API_GOC = "https://api.openguardkids.com/api/v1"   # địa chỉ sslip.io cũ đã ngừng (10/12)
-
 TEN_COOKIE = "ogk_dash"     # cookie riêng của Dashboard, KHÔNG phải cookie của Sang
-COOKIE_SECURE = False       # True khi chạy qua HTTPS
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=THU_MUC / "static"), name="static")
@@ -54,6 +59,8 @@ THONG_BAO = {
     "da_go": "Đã gỡ thiết bị.",
     "khong_thay_tb": "Không tìm thấy thiết bị này.",
     "tb_da_doi": "Thiết bị vừa thay đổi trạng thái, đây là thông tin mới nhất.",
+    "bao_tri": "Hệ thống đang bảo trì, một số chức năng có thể chưa dùng được. Vui lòng thử lại sau.",
+    "mat_ket_noi": "Không kết nối được máy chủ OpenGuard Kids. Vui lòng thử lại sau.",
 }
 
 NHOM_TUOI = {
@@ -301,12 +308,24 @@ def trang_dang_nhap(request, thong_bao=None, email="", cho_giay=0):
     )
 
 
+def kiem_tra_server(request):
+    """GET /health/ready (không cần đăng nhập). Trả về mã câu thông báo nếu server chưa sẵn sàng."""
+    tra_ve = goi_api(request, "GET", "/health/ready")
+    if tra_ve is None:
+        return "mat_ket_noi"
+    if tra_ve.status_code == 503:
+        return "bao_tri"
+    return None
+
+
 @app.get("/login")
 def xem_trang_dang_nhap(request: Request, ly_do: str = ""):
     ma, phien = lay_phien(request)
     if phien is not None:
         return RedirectResponse("/", status_code=303)
-    return trang_dang_nhap(request, THONG_BAO.get(ly_do))
+    # Mở trang đăng nhập thì hỏi server trước: đang bảo trì thì báo luôn, khỏi gõ mật khẩu vô ích
+    tinh_trang = kiem_tra_server(request)
+    return trang_dang_nhap(request, THONG_BAO.get(tinh_trang or ly_do))
 
 
 @app.post("/login")
@@ -986,4 +1005,7 @@ def lam_viec_tb(request: Request, device_id: str, viec: str):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=DIA_CHI, port=CONG)
+    # Chỉ chạy 1 tiến trình: phiên đăng nhập nằm trong bộ nhớ (cac_phien), nhiều tiến trình sẽ không thấy nhau.
+    # proxy_headers: khi nginx đứng trước, lấy IP thật của phụ huynh từ header nginx gửi (chỉ tin 127.0.0.1).
+    print(f"OGK Dashboard: http://{DIA_CHI}:{CONG}  |  API: {API_GOC}  |  cookie Secure: {COOKIE_SECURE}")
+    uvicorn.run(app, host=DIA_CHI, port=CONG, proxy_headers=True, forwarded_allow_ips="127.0.0.1")

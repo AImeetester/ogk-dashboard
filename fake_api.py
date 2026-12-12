@@ -553,6 +553,16 @@ def go_thiet_bi(request: Request, device_id: str):
     return Response(status_code=204)
 
 
+dang_bao_tri = False
+
+
+@app.get("/api/v1/health/ready")
+def san_sang():
+    if dang_bao_tri:
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
+    return {"status": "ok"}
+
+
 # ---- Đường dẫn chỉ để test, server thật KHÔNG có ----
 
 @app.get("/test/het-phien")
@@ -575,6 +585,14 @@ def test_bat_doi_mat_khau():
     # Giả lập admin cấp lại mật khẩu tạm: phụ huynh Test phải đổi mật khẩu
     TAI_KHOAN["phuhuynh@test.vn"]["must_change_password"] = True
     return {"phuhuynh@test.vn": "phải đổi mật khẩu"}
+
+
+@app.get("/test/bao-tri")
+def test_bao_tri():
+    # Bật/tắt trạng thái bảo trì: /health/ready trả 503
+    global dang_bao_tri
+    dang_bao_tri = not dang_bao_tri
+    return {"dang_bao_tri": dang_bao_tri}
 
 
 @app.get("/test/doi-online")
