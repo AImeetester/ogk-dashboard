@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Luật chặn của {{ con.display_name }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<div class="hop">
+  <h1>Luật chặn của {{ con.display_name }}</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+  {% for nhan in canh_bao %}
+  <p class="thong-bao">Luật vừa lưu có bao trùm một trang luôn được phép: <strong>{{ nhan }}</strong>.
+     Con vẫn vào được trang đó.</p>
+  {% endfor %}
+
+  <p class="ghi-chu">Mỗi lần lưu tạo một phiên bản luật mới (đang là phiên bản {{ version }}).
+     Khi con bị chặn, máy của con hiện <strong>lý do</strong> bạn ghi ở đây.</p>
+
+  <!-- ===== 1. Nhóm nội dung + SafeSearch ===== -->
+  <form method="post" action="/con/{{ con.id }}/luat-chan/nhom">
+    <input type="hidden" name="version" value="{{ version }}">
+    <h2>Nhóm nội dung</h2>
+    {% if loi.nhom %}<p class="loi-o">{{ loi.nhom }}</p>{% endif %}
+    <table class="bang-nhom">
+      {% for ma, ten in nhom_noi_dung.items() %}
+      <tr>
+        <td>{{ ten }}</td>
+        <td>
+          <label><input type="radio" name="nhom_{{ ma }}" value="ALLOW"
+                 {% if nd.categories.get(ma) != "BLOCK" %}checked{% endif %}> Cho phép</label>
+          <label><input type="radio" name="nhom_{{ ma }}" value="BLOCK"
+                 {% if nd.categories.get(ma) == "BLOCK" %}checked{% endif %}> Chặn</label>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    <p class="ghi-chu">Lưu ý: chặn "Chưa phân loại" sẽ chặn phần lớn trang web, vì đa số trang
+       chưa nằm trong nhóm nào. Chỉ chặn khi bạn muốn con chỉ vào các trang đã cho phép.</p>
+
+    <label class="o-tick">
+      <input type="checkbox" name="safesearch" value="co" {% if nd.safesearch_enabled %}checked{% endif %}>
+      Bật SafeSearch (lọc kết quả tìm kiếm không phù hợp)
+    </label>
+    <button type="submit">Lưu nhóm nội dung</button>
+  </form>
+
+  <!-- ===== 2. Luật ứng dụng ===== -->
+  <h2>Ứng dụng</h2>
+  {% if nd.applications %}
+  <ul class="danh-sach">
+    {% for l in nd.applications %}
+    <li>
+      <span><span class="nhan {{ 'nhan-revoked' if l.action == 'BLOCK' else 'nhan-active' }}">
+        {{ "Chặn" if l.action == "BLOCK" else "Cho phép" }}</span> <strong>{{ l.value }}</strong></span>
+      <span class="ghi-chu">Lý do: {{ l.reason }}</span>
+      <form method="post" action="/con/{{ con.id }}/luat-chan/ung-dung/xoa">
+        <input type="hidden" name="version" value="{{ version }}">
+        <input type="hidden" name="vi_tri" value="{{ loop.index0 }}">
+        <button type="submit" class="nut-nho">Xóa luật</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="ghi-chu">Chưa có luật ứng dụng nào.</p>
+  {% endif %}
+
+  <form method="post" action="/con/{{ con.id }}/luat-chan/ung-dung/them" class="khung-them">
+    <input type="hidden" name="version" value="{{ version }}">
+    <h3>Thêm luật ứng dụng</h3>
+    {% if loi.ung_dung %}<p class="loi-o">{{ loi.ung_dung }}</p>{% endif %}
+    <label><input type="radio" name="hanh_dong" value="BLOCK" checked> Chặn</label>
+    <label><input type="radio" name="hanh_dong" value="ALLOW"> Luôn cho phép</label>
+    <label for="ten_exe">Tên file ứng dụng</label>
+    <input id="ten_exe" name="ten_exe" required maxlength="260" placeholder="vd: game.exe">
+    <label for="ly_do_ud">Lý do (con sẽ thấy)</label>
+    <input id="ly_do_ud" name="ly_do_luat" required maxlength="200" placeholder="vd: Chơi game trong giờ học">
+    <button type="submit">Thêm luật</button>
+  </form>
+
+  <!-- ===== 3. Luật tên miền ===== -->
+  <h2>Trang web</h2>
+  {% if nd.domains %}
+  <ul class="danh-sach">
+    {% for l in nd.domains %}
+    <li>
+      <span><span class="nhan {{ 'nhan-revoked' if l.action == 'BLOCK' else 'nhan-active' }}">
+        {{ "Chặn" if l.action == "BLOCK" else "Cho phép" }}</span> <strong>{{ hien_ten_mien(l.domain) }}</strong>
+        {% if l.include_subdomains %}<span class="ghi-chu">(gồm cả tên miền con)</span>{% endif %}</span>
+      <span class="ghi-chu">Lý do: {{ l.reason }}</span>
+      <form method="post" action="/con/{{ con.id }}/luat-chan/ten-mien/xoa">
+        <input type="hidden" name="version" value="{{ version }}">
+        <input type="hidden" name="vi_tri" value="{{ loop.index0 }}">
+        <button type="submit" class="nut-nho">Xóa luật</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="ghi-chu">Chưa có luật trang web nào.</p>
+  {% endif %}
+
+  <form method="post" action="/con/{{ con.id }}/luat-chan/ten-mien/them" class="khung-them">
+    <input type="hidden" name="version" value="{{ version }}">
+    <h3>Thêm luật trang web</h3>
+    {% if loi.ten_mien %}<p class="loi-o">{{ loi.ten_mien }}</p>{% endif %}
+    <label><input type="radio" name="hanh_dong" value="BLOCK" checked> Chặn</label>
+    <label><input type="radio" name="hanh_dong" value="ALLOW"> Luôn cho phép</label>
+    <label for="ten_mien">Tên miền</label>
+    <input id="ten_mien" name="ten_mien" required maxlength="300" placeholder="vd: youtube.com">
+    <label class="o-tick">
+      <input type="checkbox" name="gom_ten_mien_con" value="co" checked>
+      Gồm cả tên miền con (vd: m.youtube.com)
+    </label>
+    <label for="ly_do_tm">Lý do (con sẽ thấy)</label>
+    <input id="ly_do_tm" name="ly_do_luat" required maxlength="200" placeholder="vd: Trang video, chỉ xem cùng bố mẹ">
+    <button type="submit">Thêm luật</button>
+  </form>
+
+  <!-- ===== 4. Trang luôn được phép ===== -->
+  {% if mien_chan %}
+  <h2>Trang luôn được phép</h2>
+  <p class="ghi-chu">Các trang học tập và khẩn cấp dưới đây luôn vào được, không chặn được.</p>
+  <ul class="danh-sach">
+    {% for m in mien_chan %}
+    <li><span><strong>{{ m.value }}</strong> · {{ m.label }}</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  <p class="ghi-chu">Server lưu và ký các luật này; việc chặn thật trên máy của con do
+     OpenGuard Kids Agent thực hiện.</p>
+</div>
+{% endblock %}

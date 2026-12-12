@@ -5,6 +5,7 @@
 
 import http.cookiejar
 import os
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,7 @@ THONG_BAO = {
     "bao_tri": "Hệ thống đang bảo trì, một số chức năng có thể chưa dùng được. Vui lòng thử lại sau.",
     "mat_ket_noi": "Không kết nối được máy chủ OpenGuard Kids. Vui lòng thử lại sau.",
     "da_luu_gio": "Đã lưu giờ dùng máy. Máy của con sẽ nhận luật mới trong vài giây.",
+    "da_luu_luat": "Đã lưu luật chặn. Máy của con sẽ nhận luật mới trong vài giây.",
 }
 
 NHOM_TUOI = {
@@ -1127,6 +1129,213 @@ def luu_gio_dung_may(
             chinh_sach["version"] = version
             return trang_gio_dung_may(request, con, chinh_sach, nhap, loi_o=loi_o)
     return trang_loi(request, tra_ve)
+
+
+# ---- Luật chặn (B9b, F2): nhóm nội dung, SafeSearch, luật ứng dụng, luật tên miền ----
+
+NHOM_NOI_DUNG = {
+    "EDUCATION": "Học tập",
+    "ENTERTAINMENT": "Giải trí",
+    "SOCIAL_NETWORKING": "Mạng xã hội",
+    "GAMING": "Trò chơi",
+    "AGE_INAPPROPRIATE": "Không phù hợp lứa tuổi",
+    "UNCLASSIFIED": "Chưa phân loại",
+}
+MAU_EXE = re.compile(r"^[a-z0-9 ._()-]{1,124}\.exe$")
+MAU_TEN_MIEN = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$")
+
+# Lỗi 422 của luật: đọc details[].issue (không dùng message)
+LOI_LUAT = {
+    "EXEMPTION_CONFLICT": "Không thể chặn trang này: đây là trang luôn được phép (xem danh sách cuối trang).",
+    "DUPLICATE": "Đã có luật cho mục này rồi. Xóa luật cũ trước nếu muốn đổi.",
+    "INVALID_EXE_NAME": "Tên ứng dụng phải là tên file kết thúc bằng .exe, ví dụ: game.exe.",
+    "INVALID_HOSTNAME": "Tên miền không hợp lệ, ví dụ đúng: youtube.com.",
+    "UNSUPPORTED_CHARACTER": "Lý do có ký tự không dùng được (ví dụ biểu tượng cảm xúc).",
+    "LENGTH": "Lý do phải dài 1–200 ký tự.",
+}
+
+
+def chuan_hoa_exe(chuoi):
+    """'C:\\Games\\Game.EXE' -> 'game.exe' (server không tự sửa, nên mình gửi đúng dạng)."""
+    return re.split(r"[\\/]", chuoi.strip())[-1].lower()
+
+
+def chuan_hoa_ten_mien(chuoi):
+    """'https://WWW.YouTube.com/watch?v=1' -> 'www.youtube.com'; tên miền tiếng Việt -> punycode."""
+    ten = chuoi.strip().lower()
+    ten = re.sub(r"^[a-z]+://", "", ten)          # bỏ http://, https://
+    ten = re.split(r"[/?#:]", ten)[0].rstrip(".")  # bỏ đường dẫn, cổng, dấu chấm cuối
+    try:
+        ten = ten.encode("idna").decode("ascii")   # vd: 'tiếngviệt.vn' -> 'xn--...'
+    except UnicodeError:
+        pass
+    return ten
+
+
+def hien_ten_mien(ten):
+    """Hiện lại tên miền tiếng Việt cho dễ đọc: 'xn--...' -> 'tiếngviệt.vn'."""
+    try:
+        return ten.encode("ascii").decode("idna")
+    except (UnicodeError, AttributeError):
+        return ten
+
+
+templates.env.globals["hien_ten_mien"] = hien_ten_mien
+
+
+def kiem_tra_ly_do(ly_do):
+    if not 1 <= len(ly_do) <= 200:
+        return LOI_LUAT["LENGTH"]
+    if any(ord(c) > 0xFFFF for c in ly_do):
+        return LOI_LUAT["UNSUPPORTED_CHARACTER"]
+    return None
+
+
+def trang_luat_chan(request, con, chinh_sach, thong_bao=None, loi=None, canh_bao=None):
+    """loi: {"nhom" | "ung_dung" | "ten_mien": câu lỗi} hiện ngay dưới phần tương ứng."""
+    return templates.TemplateResponse(
+        request, "luat_chan.html",
+        {"con": con, "version": chinh_sach["version"], "nd": chinh_sach["content"],
+         "mien_chan": chinh_sach.get("exemptions") or [], "nhom_noi_dung": NHOM_NOI_DUNG,
+         "thong_bao": thong_bao, "loi": loi or {}, "canh_bao": canh_bao or []},
+    )
+
+
+def mo_luat_chan(request, child_id):
+    """Lấy hồ sơ + chính sách hiện hành. Trả về (con, chinh_sach, trang_loi_hoac_None)."""
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return None, None, trang_loi(request, tra_ve)
+    chinh_sach, tra_ve = lay_chinh_sach(request, child_id)
+    if chinh_sach is None:
+        return None, None, trang_loi(request, tra_ve)
+    return con, chinh_sach, None
+
+
+@app.get("/con/{child_id}/luat-chan")
+def xem_luat_chan(request: Request, child_id: str, ly_do: str = ""):
+    con, chinh_sach, loi_trang = mo_luat_chan(request, child_id)
+    if loi_trang:
+        return loi_trang
+    ma, phien = lay_phien(request)
+    canh_bao = phien.pop("canh_bao_luat", []) if phien else []   # cảnh báo chỉ hiện một lần
+    return trang_luat_chan(request, con, chinh_sach, THONG_BAO.get(ly_do), canh_bao=canh_bao)
+
+
+def luu_luat(request, con, chinh_sach, version, noi_dung, phan):
+    """Lưu phiên bản mới của chính sách rồi trả trang phù hợp. phan: phần nào gây lỗi để hiện đúng chỗ."""
+    tra_ve = goi_api_dang_nhap(request, "POST", f"/children/{con['id']}/policy/versions",
+                               json={"expected_version": version, "content": noi_dung})
+    if tra_ve.status_code == 201:
+        # Luật chặn rộng bao trùm trang miễn chặn: server vẫn lưu nhưng cảnh báo
+        ma, phien = lay_phien(request)
+        nhan = [c.get("exemption_label") for c in tra_ve.json().get("warnings", [])
+                if c.get("code") == "EXEMPTION_PRESERVED"]
+        if phien is not None and nhan:
+            phien["canh_bao_luat"] = nhan
+        return RedirectResponse(f"/con/{con['id']}/luat-chan?ly_do=da_luu_luat", status_code=303)
+    if tra_ve.status_code == 409 and ma_loi(tra_ve) == "VERSION_CONFLICT":
+        return trang_luat_chan(request, con, chinh_sach, thong_bao=(
+            "Luật vừa được thay đổi ở nơi khác. Đây là bản mới nhất, bạn kiểm tra lại rồi làm lại."))
+    if tra_ve.status_code == 422:
+        cau = None
+        if ma_loi(tra_ve) == "EXEMPTION_CONFLICT":
+            cau = LOI_LUAT["EXEMPTION_CONFLICT"]
+        else:
+            try:
+                for muc in tra_ve.json()["error"].get("details") or []:
+                    if muc.get("issue") in LOI_LUAT:
+                        cau = LOI_LUAT[muc["issue"]]
+                        break
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+        if cau:
+            return trang_luat_chan(request, con, chinh_sach, loi={phan: cau})
+    return trang_loi(request, tra_ve)
+
+
+@app.post("/con/{child_id}/luat-chan/nhom")
+async def luu_nhom_noi_dung(request: Request, child_id: str):
+    con, chinh_sach, loi_trang = mo_luat_chan(request, child_id)
+    if loi_trang:
+        return loi_trang
+    form = await request.form()
+    try:
+        version = int(form.get("version", "0"))
+    except ValueError:
+        version = 0
+    # Mỗi nhóm có 2 nút chọn ALLOW/BLOCK; giá trị lạ thì giữ như cũ
+    nhom = {ma: (form.get(f"nhom_{ma}") if form.get(f"nhom_{ma}") in ("ALLOW", "BLOCK")
+                 else chinh_sach["content"]["categories"].get(ma, "ALLOW"))
+            for ma in NHOM_NOI_DUNG}
+    noi_dung = {**chinh_sach["content"], "categories": nhom,
+                "safesearch_enabled": form.get("safesearch") == "co"}
+    return luu_luat(request, con, chinh_sach, version, noi_dung, "nhom")
+
+
+@app.post("/con/{child_id}/luat-chan/ung-dung/them")
+def them_luat_ung_dung(request: Request, child_id: str, version: int = Form(0),
+                       hanh_dong: str = Form("BLOCK"), ten_exe: str = Form(""),
+                       ly_do_luat: str = Form("")):
+    con, chinh_sach, loi_trang = mo_luat_chan(request, child_id)
+    if loi_trang:
+        return loi_trang
+    ten, ly_do = chuan_hoa_exe(ten_exe), ly_do_luat.strip()
+    cau = (None if MAU_EXE.match(ten) else LOI_LUAT["INVALID_EXE_NAME"]) or kiem_tra_ly_do(ly_do)
+    if cau is None and any(l["match_type"] == "EXE_NAME" and l["value"] == ten
+                           for l in chinh_sach["content"]["applications"]):
+        cau = LOI_LUAT["DUPLICATE"]
+    if cau:
+        return trang_luat_chan(request, con, chinh_sach, loi={"ung_dung": cau})
+    luat = {"action": "ALLOW" if hanh_dong == "ALLOW" else "BLOCK", "match_type": "EXE_NAME",
+            "value": ten, "reason": ly_do}
+    noi_dung = {**chinh_sach["content"],
+                "applications": chinh_sach["content"]["applications"] + [luat]}
+    return luu_luat(request, con, chinh_sach, version, noi_dung, "ung_dung")
+
+
+@app.post("/con/{child_id}/luat-chan/ten-mien/them")
+def them_luat_ten_mien(request: Request, child_id: str, version: int = Form(0),
+                       hanh_dong: str = Form("BLOCK"), ten_mien: str = Form(""),
+                       gom_ten_mien_con: str = Form(""), ly_do_luat: str = Form("")):
+    con, chinh_sach, loi_trang = mo_luat_chan(request, child_id)
+    if loi_trang:
+        return loi_trang
+    ten, ly_do = chuan_hoa_ten_mien(ten_mien), ly_do_luat.strip()
+    hop_le = MAU_TEN_MIEN.match(ten) and not ten.split(".")[-1].isdigit()   # không nhận địa chỉ IP
+    cau = (None if hop_le else LOI_LUAT["INVALID_HOSTNAME"]) or kiem_tra_ly_do(ly_do)
+    if cau is None and any(l["domain"] == ten for l in chinh_sach["content"]["domains"]):
+        cau = LOI_LUAT["DUPLICATE"]
+    if cau:
+        return trang_luat_chan(request, con, chinh_sach, loi={"ten_mien": cau})
+    luat = {"action": "ALLOW" if hanh_dong == "ALLOW" else "BLOCK", "domain": ten,
+            "include_subdomains": gom_ten_mien_con == "co", "reason": ly_do}
+    noi_dung = {**chinh_sach["content"], "domains": chinh_sach["content"]["domains"] + [luat]}
+    return luu_luat(request, con, chinh_sach, version, noi_dung, "ten_mien")
+
+
+@app.post("/con/{child_id}/luat-chan/{loai}/xoa")
+def xoa_luat(request: Request, child_id: str, loai: str, version: int = Form(0),
+             vi_tri: int = Form(-1)):
+    if loai not in ("ung-dung", "ten-mien"):
+        raise CanChuyenTrang("/con")
+    con, chinh_sach, loi_trang = mo_luat_chan(request, child_id)
+    if loi_trang:
+        return loi_trang
+    truong = "applications" if loai == "ung-dung" else "domains"
+    ds = list(chinh_sach["content"][truong])
+    if not 0 <= vi_tri < len(ds):
+        return trang_luat_chan(request, con, chinh_sach, thong_bao=(
+            "Luật vừa được thay đổi ở nơi khác. Đây là bản mới nhất, bạn kiểm tra lại rồi làm lại."))
+    del ds[vi_tri]
+    noi_dung = {**chinh_sach["content"], truong: ds}
+    # version cũ: nếu luật đã đổi ở nơi khác thì server trả 409, không xóa nhầm luật khác
+    return luu_luat(request, con, chinh_sach, version, noi_dung,
+                    "ung_dung" if loai == "ung-dung" else "ten_mien")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@
 #   admin@test.vn    / matkhau-admin-123   quản trị viên
 
 import base64
+import re
 import json
 import secrets
 import time
@@ -574,6 +575,21 @@ def chinh_sach_mac_dinh():
 
 cac_chinh_sach = {}     # child_id -> {"policy_id", "version", "content", "created_at"}
 
+# Tài nguyên luôn được miễn chặn (giống server thật, cũng là tên miền giữ chỗ)
+MIEN_CHAN = [
+    {"id": str(uuid.uuid4()), "kind": "DOMAIN", "value": "education.example", "include_subdomains": True,
+     "purpose": "EDUCATION", "label": "School learning portal (placeholder)"},
+    {"id": str(uuid.uuid4()), "kind": "DOMAIN", "value": "emergency.example", "include_subdomains": True,
+     "purpose": "EMERGENCY", "label": "Emergency services (placeholder)"},
+    {"id": str(uuid.uuid4()), "kind": "DOMAIN", "value": "helpline.example", "include_subdomains": True,
+     "purpose": "EMERGENCY", "label": "Child helpline (placeholder)"},
+    {"id": str(uuid.uuid4()), "kind": "DOMAIN", "value": "library.example", "include_subdomains": True,
+     "purpose": "EDUCATION", "label": "Digital library (placeholder)"},
+]
+NHOM = ["EDUCATION", "ENTERTAINMENT", "SOCIAL_NETWORKING", "GAMING", "AGE_INAPPROPRIATE", "UNCLASSIFIED"]
+MAU_TEN_MIEN = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$")
+MAU_EXE = re.compile(r"^[a-z0-9 ._()-]{1,124}\.exe$")
+
 
 def lay_chinh_sach(child_id):
     if child_id not in cac_chinh_sach:
@@ -585,7 +601,7 @@ def lay_chinh_sach(child_id):
 def xuat_chinh_sach(cs):
     return {"policy_id": cs["policy_id"], "scope": "CHILD", "version": cs["version"],
             "content": cs["content"], "warning_thresholds_min": [10, 5, 1],
-            "grace_period_sec": 60, "exemptions": [], "created_at": cs["created_at"]}
+            "grace_period_sec": 60, "exemptions": MIEN_CHAN, "created_at": cs["created_at"]}
 
 
 def kiem_tra_noi_dung(nd):
@@ -604,7 +620,58 @@ def kiem_tra_noi_dung(nd):
     if "schedule_slots" in nd and (not isinstance(lich, str) or len(lich) != 336
                                    or set(lich) - {"0", "1"}):
         loi_.append({"field": "content.schedule_slots", "issue": "INVALID_FORMAT"})
+    nhom = nd.get("categories", {})
+    if not isinstance(nhom, dict) or set(nhom) != set(NHOM) or set(nhom.values()) - {"ALLOW", "BLOCK"}:
+        loi_.append({"field": "content.categories", "issue": "INVALID_FORMAT"})
+
+    # Luật ứng dụng: tên .exe viết thường, không trùng, lý do 1–200 ký tự, không emoji
+    da_co = set()
+    for i, lu in enumerate(nd.get("applications", [])):
+        duong = f"content.applications[{i}]"
+        if lu.get("match_type") == "EXE_NAME" and not MAU_EXE.match(str(lu.get("value", ""))):
+            loi_.append({"field": f"{duong}.value", "issue": "INVALID_EXE_NAME"})
+        khoa = (lu.get("match_type"), lu.get("value"))
+        if khoa in da_co:
+            loi_.append({"field": f"{duong}.value", "issue": "DUPLICATE"})
+        da_co.add(khoa)
+        loi_ += kiem_tra_ly_do(lu.get("reason"), duong)
+
+    # Luật tên miền: đúng dạng, không trùng (kể cả vừa cho phép vừa chặn)
+    da_co = set()
+    for i, lu in enumerate(nd.get("domains", [])):
+        duong = f"content.domains[{i}]"
+        ten = str(lu.get("domain", ""))
+        if not MAU_TEN_MIEN.match(ten) or ten.split(".")[-1].isdigit():
+            loi_.append({"field": f"{duong}.domain", "issue": "INVALID_HOSTNAME"})
+        if ten in da_co:
+            loi_.append({"field": f"{duong}.domain", "issue": "DUPLICATE"})
+        da_co.add(ten)
+        loi_ += kiem_tra_ly_do(lu.get("reason"), duong)
     return loi_
+
+
+def kiem_tra_ly_do(ly_do, duong):
+    ly_do = str(ly_do or "")
+    if not 1 <= len(ly_do) <= 200:
+        return [{"field": f"{duong}.reason", "issue": "LENGTH"}]
+    if any(ord(c) > 0xFFFF for c in ly_do):       # emoji nằm ngoài BMP
+        return [{"field": f"{duong}.reason", "issue": "UNSUPPORTED_CHARACTER"}]
+    return []
+
+
+def so_voi_mien_chan(nd):
+    """Chặn ĐÚNG một tài nguyên miễn chặn -> lỗi; chặn rộng bao trùm nó -> chỉ cảnh báo."""
+    loi_, canh_bao = [], []
+    for i, lu in enumerate(nd.get("domains", [])):
+        if lu.get("action") != "BLOCK":
+            continue
+        for mc in MIEN_CHAN:
+            if lu["domain"] == mc["value"]:
+                loi_.append({"field": f"content.domains[{i}].domain", "issue": "EXEMPTION_CONFLICT"})
+            elif lu.get("include_subdomains") and mc["value"].endswith("." + lu["domain"]):
+                canh_bao.append({"code": "EXEMPTION_PRESERVED", "field": f"content.domains[{i}]",
+                                 "exemption_label": mc["label"]})
+    return loi_, canh_bao
 
 
 @app.get("/api/v1/children/{child_id}/policy")
@@ -634,6 +701,13 @@ def luu_chinh_sach(request: Request, child_id: str, du_lieu: dict = Body(...)):
     if chi_tiet:
         return loi_422(chi_tiet)
 
+    xung_dot, canh_bao = so_voi_mien_chan(du_lieu["content"])
+    if xung_dot:
+        tra_ve = loi(422, "EXEMPTION_CONFLICT", "Rule blocks an exempted resource")
+        noi_dung = json.loads(tra_ve.body)
+        noi_dung["error"]["details"] = xung_dot
+        return JSONResponse(status_code=422, content=noi_dung)
+
     cs = lay_chinh_sach(child_id)
     if du_lieu["expected_version"] != cs["version"]:
         ghi_log(request, f"lưu chính sách: version {du_lieu['expected_version']} cũ "
@@ -648,9 +722,10 @@ def luu_chinh_sach(request: Request, child_id: str, du_lieu: dict = Body(...)):
     nd = cs["content"]
     ghi_log(request, f"lưu chính sách phiên bản {cs['version']}: ngày thường "
                      f"{nd['weekday_quota_min']} phút, cuối tuần {nd['weekend_quota_min']} phút, "
-                     f"{nd['schedule_slots'].count('1')}/336 ô được dùng")
+                     f"{nd['schedule_slots'].count('1')}/336 ô được dùng, "
+                     f"{len(nd['applications'])} luật ứng dụng, {len(nd['domains'])} luật tên miền")
     return JSONResponse(status_code=201, content={
-        "policy": xuat_chinh_sach(cs), "warnings": [],
+        "policy": xuat_chinh_sach(cs), "warnings": canh_bao,
         "affected_devices": [{"device_id": tb["id"], "effective_revision": cs["version"]}
                              for tb in cac_thiet_bi if tb["child_id"] == child_id
                              and tb["status"] == "ACTIVE"],

@@ -207,3 +207,26 @@ a.nut {
 .o-lich span { display: block; height: 14px; border-radius: 3px; background: #e8eaed; }
 .o-lich input:checked + span { background: #34a853; }
 .o-lich input:focus-visible + span { outline: 2px solid #1f6feb; }
+
+/* Luật chặn (B9b) */
+.bang-nhom { width: 100%; border-collapse: collapse; }
+.bang-nhom td { padding: 6px 0; border-bottom: 1px solid #eee; }
+.bang-nhom td:last-child { text-align: right; white-space: nowrap; }
+.bang-nhom label, .khung-them > label:has(input[type=radio]) { display: inline; margin: 0 0 0 10px; }
+.bang-nhom input[type=radio], .khung-them input[type=radio] { width: auto; }
+.khung-them {
+  border: 1px dashed #c3cbd6;
+  border-radius: 6px;
+  padding: 4px 12px 12px;
+  margin-top: 8px;
+}
+.khung-them h3 { font-size: 16px; }
+.nut-nho {
+  width: auto;
+  margin-top: 4px;
+  padding: 4px 12px;
+  font-size: 14px;
+  background: white;
+  color: #d93025;
+  border: 1px solid #d93025;
+}
