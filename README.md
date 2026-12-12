@@ -158,6 +158,7 @@ location / {
 | Mục 2.3 ghép thiết bị, Nghị định 13/2023 | `/con/<id>/ma-ghep`: văn bản đồng ý v1 (`PHIEN_BAN_DONG_Y`), mã hiện một lần, đếm ngược 10 phút, giới hạn 3 mã |
 | F4, F5 thiết bị (n trẻ : m thiết bị) | `/con/<id>/thiet-bi`: online/offline, đổi tên, thu hồi, gỡ; HTMX tự làm mới 60 giây kèm `X-OGK-Background: 1` |
 | F1 hạn mức ngày thường / cuối tuần, lịch tuần 7 × 48 ô | `/con/<id>/gio-dung-may`: lưu phiên bản mới của chính sách (`expected_version`, 409), giữ nguyên các phần khác của chính sách |
+| F2 luật chặn: 6 nhóm nội dung, SafeSearch, luật ứng dụng, luật tên miền, trang miễn chặn | `/con/<id>/luat-chan`: mỗi phần lưu thành phiên bản chính sách mới; lỗi theo `details[].issue` (`EXEMPTION_CONFLICT`, `DUPLICATE`…), cảnh báo `EXEMPTION_PRESERVED` |
 | Mục 2.2 giao diện, dùng được trên điện thoại | `static/style.css`; trang lỗi hiện `request_id`; `/health/ready` khi mở trang đăng nhập |
 
 Văn bản đồng ý v1 trong `templates/ma_ghep.html` phải khớp với màn hình "OpenGuard Kids thu thập gì?" của Tray và với PRIVACY.md. Sửa văn bản thì đổi `PHIEN_BAN_DONG_Y` và báo nhóm server.
@@ -166,7 +167,7 @@ Văn bản đồng ý v1 trong `templates/ma_ghep.html` phải khớp với màn
 
 - **IP trong nhật ký:** server chỉ lấy IP của bên kết nối trực tiếp, nên mọi phụ huynh đi qua Dashboard đều có chung IP của Dashboard. Ảnh hưởng: nhật ký kiểm toán (F4) ghi IP của Dashboard; giới hạn 20 lần đăng nhập / 15 phút / IP dùng chung cho mọi phụ huynh. Cách khắc phục: server tin `X-Forwarded-For` khi request đến từ Dashboard. Theo `openapi.yaml`, server có cấu hình `OGK_TRUSTED_PROXIES` cho việc này: thêm địa chỉ của Dashboard (ví dụ `127.0.0.1` nếu chạy cùng VPS và gọi API qua `http://127.0.0.1`) là xong, Dashboard không phải sửa gì.
 - **Phiên trong bộ nhớ:** khởi động lại app thì phụ huynh phải đăng nhập lại; chỉ chạy được 1 tiến trình.
-- **Chưa làm (B9):** luật chặn, lệnh khẩn, duyệt yêu cầu của trẻ, báo cáo, nhật ký kiểm toán, xóa dữ liệu của trẻ. Một phần chờ server có route.
+- **Chưa làm (B9, server chưa có route):** lệnh khẩn, duyệt yêu cầu của trẻ, báo cáo, nhật ký kiểm toán, xóa dữ liệu của trẻ. Một phần chờ server có route.
 - **Không có trang quản trị** (nhóm đã chốt): tài khoản phụ huynh do server cấp.
 
 ## Lưu ý cho người sửa code
