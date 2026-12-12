@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Giờ dùng máy của {{ con.display_name }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<form class="hop" method="post" action="/con/{{ con.id }}/gio-dung-may">
+  <h1>Giờ dùng máy của {{ con.display_name }}</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <p class="ghi-chu">Con chỉ dùng được máy khi đang ở <strong>giờ được phép</strong> (ô xanh)
+     <strong>và</strong> còn hạn mức trong ngày. Giờ tính theo múi giờ của con:
+     {{ mui_gio.get(con.time_zone, con.time_zone) }}.</p>
+
+  <!-- version của bản đang hiển thị: server dùng để biết có ai sửa trước không -->
+  <input type="hidden" name="version" value="{{ version }}">
+
+  <h2>Hạn mức mỗi ngày</h2>
+
+  <label for="weekday">Ngày thường, thứ 2 – thứ 6 (phút, 0–1440)</label>
+  <input id="weekday" name="weekday" type="number" min="0" max="1440" required
+         value="{{ nhap.weekday }}" {% if loi_o.weekday %}class="o-loi"{% endif %}>
+  {% if loi_o.weekday %}<p class="loi-o">{{ loi_o.weekday }}</p>{% endif %}
+
+  <label for="weekend">Cuối tuần, thứ 7 – chủ nhật (phút, 0–1440)</label>
+  <input id="weekend" name="weekend" type="number" min="0" max="1440" required
+         value="{{ nhap.weekend }}" {% if loi_o.weekend %}class="o-loi"{% endif %}>
+  {% if loi_o.weekend %}<p class="loi-o">{{ loi_o.weekend }}</p>{% endif %}
+  <p class="ghi-chu">Ví dụ: 120 = 2 giờ. Đặt 0 nghĩa là ngày đó không được dùng máy.</p>
+
+  <h2>Giờ được phép trong tuần</h2>
+  <p class="ghi-chu">Mỗi ô là 30 phút. Bấm vào ô để bật (xanh) hoặc tắt.
+     Trên máy tính có thể giữ chuột và kéo qua nhiều ô.</p>
+  {% if loi_o.lich %}<p class="loi-o">{{ loi_o.lich }}</p>{% endif %}
+
+  <div class="khung-lich">
+    <table class="lich" id="lich">
+      <thead>
+        <tr>
+          <th></th>
+          {% for d in range(7) %}
+          <th>{{ thu[d] }}<br>
+            <span class="ghi-chu">{{ "%g" | format(nhap.lich[d*48:(d+1)*48].count("1") / 2) }} giờ</span>
+          </th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in range(48) %}
+        <tr>
+          <th>{% if s % 2 == 0 %}{{ gio_o[s] }}{% endif %}</th>
+          {% for d in range(7) %}
+          {% set i = d * 48 + s %}
+          <td>
+            <label class="o-lich" title="{{ thu[d] }} {{ gio_o[s] }}">
+              <input type="checkbox" name="o" value="{{ i }}" {% if nhap.lich[i] == "1" %}checked{% endif %}>
+              <span></span>
+            </label>
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <button type="submit">Lưu giờ dùng máy</button>
+  <p class="ghi-chu">Phiên bản {{ version }}{% if luc_luu %}, lưu {{ cach_day(luc_luu) }}{% endif %}.</p>
+</form>
+
+<script>
+  // Kéo chuột để bật/tắt nhiều ô liền nhau. Chỉ dùng với chuột: trên điện thoại kéo là để cuộn trang,
+  // nên chỉ bấm từng ô (bấm ô là việc của checkbox, không cần JavaScript).
+  const lich = document.getElementById("lich");
+  let dangKeo = false, batHayTat = true;
+
+  lich.addEventListener("pointerdown", (e) => {
+    const o = e.target.closest(".o-lich");
+    if (!o || e.pointerType !== "mouse") return;
+    e.preventDefault();                    // không để trình duyệt tự bôi đen chữ
+    const hop = o.querySelector("input");
+    batHayTat = !hop.checked;              // ô đầu tiên đang tắt thì cả lượt kéo là bật, và ngược lại
+    hop.checked = batHayTat;
+    dangKeo = true;
+  });
+  lich.addEventListener("pointerover", (e) => {
+    const o = e.target.closest(".o-lich");
+    if (dangKeo && o) o.querySelector("input").checked = batHayTat;
+  });
+  document.addEventListener("pointerup", () => { dangKeo = false; });
+  // Đã xử lý ở pointerdown nên chặn cú click chuột mặc định (tránh bật rồi tắt lại ngay)
+  lich.addEventListener("click", (e) => {
+    if (e.target.closest(".o-lich") && e.pointerType === "mouse") e.preventDefault();
+  });
+</script>
+{% endblock %}

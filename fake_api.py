@@ -556,6 +556,107 @@ def go_thiet_bi(request: Request, device_id: str):
 dang_bao_tri = False
 
 
+# ---- Chính sách giờ dùng máy (US3) ----
+
+def chinh_sach_mac_dinh():
+    """Phiên bản 1 mặc định theo tài liệu API: 120 phút ngày thường, 180 phút cuối tuần,
+    không dùng máy 22:00–06:00, chặn nhóm không phù hợp lứa tuổi, bật SafeSearch."""
+    mot_ngay = "0" * 12 + "1" * 32 + "0" * 4      # ô 12 (06:00) đến ô 43 (21:30) được dùng
+    return {
+        "weekday_quota_min": 120, "weekend_quota_min": 180,
+        "schedule_slots": mot_ngay * 7, "safesearch_enabled": True,
+        "categories": {"EDUCATION": "ALLOW", "ENTERTAINMENT": "ALLOW",
+                       "SOCIAL_NETWORKING": "ALLOW", "GAMING": "ALLOW",
+                       "AGE_INAPPROPRIATE": "BLOCK", "UNCLASSIFIED": "ALLOW"},
+        "applications": [], "domains": [],
+    }
+
+
+cac_chinh_sach = {}     # child_id -> {"policy_id", "version", "content", "created_at"}
+
+
+def lay_chinh_sach(child_id):
+    if child_id not in cac_chinh_sach:
+        cac_chinh_sach[child_id] = {"policy_id": str(uuid.uuid4()), "version": 1,
+                                    "content": chinh_sach_mac_dinh(), "created_at": bay_gio()}
+    return cac_chinh_sach[child_id]
+
+
+def xuat_chinh_sach(cs):
+    return {"policy_id": cs["policy_id"], "scope": "CHILD", "version": cs["version"],
+            "content": cs["content"], "warning_thresholds_min": [10, 5, 1],
+            "grace_period_sec": 60, "exemptions": [], "created_at": cs["created_at"]}
+
+
+def kiem_tra_noi_dung(nd):
+    """Kiểm tra PolicyContent (rút gọn). details[].field là đường dẫn JSON như server."""
+    if not isinstance(nd, dict):
+        return [{"field": "content", "issue": "REQUIRED"}]
+    can = ["weekday_quota_min", "weekend_quota_min", "schedule_slots", "safesearch_enabled",
+           "categories", "applications", "domains"]
+    loi_ = [{"field": f"content.{k}", "issue": "REQUIRED"} for k in can if k not in nd]
+    loi_ += [{"field": f"content.{k}", "issue": "UNKNOWN_FIELD"} for k in nd if k not in can]
+    for k in ("weekday_quota_min", "weekend_quota_min"):
+        v = nd.get(k)
+        if k in nd and (not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 1440):
+            loi_.append({"field": f"content.{k}", "issue": "OUT_OF_RANGE"})
+    lich = nd.get("schedule_slots")
+    if "schedule_slots" in nd and (not isinstance(lich, str) or len(lich) != 336
+                                   or set(lich) - {"0", "1"}):
+        loi_.append({"field": "content.schedule_slots", "issue": "INVALID_FORMAT"})
+    return loi_
+
+
+@app.get("/api/v1/children/{child_id}/policy")
+def xem_chinh_sach(request: Request, child_id: str):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    return xuat_chinh_sach(lay_chinh_sach(child_id))
+
+
+@app.post("/api/v1/children/{child_id}/policy/versions")
+def luu_chinh_sach(request: Request, child_id: str, du_lieu: dict = Body(...)):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    thua = [k for k in du_lieu if k not in ("expected_version", "content")]
+    chi_tiet = [{"field": k, "issue": "UNKNOWN_FIELD"} for k in thua]
+    if "expected_version" not in du_lieu:
+        chi_tiet.append({"field": "expected_version", "issue": "REQUIRED"})
+    chi_tiet += kiem_tra_noi_dung(du_lieu.get("content"))
+    if chi_tiet:
+        return loi_422(chi_tiet)
+
+    cs = lay_chinh_sach(child_id)
+    if du_lieu["expected_version"] != cs["version"]:
+        ghi_log(request, f"lưu chính sách: version {du_lieu['expected_version']} cũ "
+                         f"(hiện tại {cs['version']}) -> 409")
+        tra_ve = loi(409, "VERSION_CONFLICT", "Resource was modified")
+        noi_dung = json.loads(tra_ve.body)
+        noi_dung["error"]["details"] = [{"field": "expected_version",
+                                         "context": {"current_version": cs["version"]}}]
+        return JSONResponse(status_code=409, content=noi_dung)
+
+    cs.update(version=cs["version"] + 1, content=du_lieu["content"], created_at=bay_gio())
+    nd = cs["content"]
+    ghi_log(request, f"lưu chính sách phiên bản {cs['version']}: ngày thường "
+                     f"{nd['weekday_quota_min']} phút, cuối tuần {nd['weekend_quota_min']} phút, "
+                     f"{nd['schedule_slots'].count('1')}/336 ô được dùng")
+    return JSONResponse(status_code=201, content={
+        "policy": xuat_chinh_sach(cs), "warnings": [],
+        "affected_devices": [{"device_id": tb["id"], "effective_revision": cs["version"]}
+                             for tb in cac_thiet_bi if tb["child_id"] == child_id
+                             and tb["status"] == "ACTIVE"],
+    })
+
+
 @app.get("/api/v1/health/ready")
 def san_sang():
     if dang_bao_tri:

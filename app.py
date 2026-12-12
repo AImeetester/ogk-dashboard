@@ -61,6 +61,7 @@ THONG_BAO = {
     "tb_da_doi": "Thiết bị vừa thay đổi trạng thái, đây là thông tin mới nhất.",
     "bao_tri": "Hệ thống đang bảo trì, một số chức năng có thể chưa dùng được. Vui lòng thử lại sau.",
     "mat_ket_noi": "Không kết nối được máy chủ OpenGuard Kids. Vui lòng thử lại sau.",
+    "da_luu_gio": "Đã lưu giờ dùng máy. Máy của con sẽ nhận luật mới trong vài giây.",
 }
 
 NHOM_TUOI = {
@@ -1001,6 +1002,130 @@ def lam_viec_tb(request: Request, device_id: str, viec: str):
     if tra_ve.status_code in (404, 409):
         # Không còn ở trạng thái làm được (vd: đã thu hồi / đã gỡ ở tab khác)
         return ve_ds_thiet_bi(tb, "tb_da_doi")
+    return trang_loi(request, tra_ve)
+
+
+# ---- Giờ dùng máy (B9a, F1): hạn mức mỗi ngày + lịch tuần 7 × 48 ô ----
+
+THU = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "CN"]   # server tính từ thứ Hai
+GIO_O = [f"{i // 2:02d}:{(i % 2) * 30:02d}" for i in range(48)]          # nhãn 48 ô: 00:00 … 23:30
+
+LOI_CHINH_SACH = {
+    "content.weekday_quota_min": "Hạn mức ngày thường phải từ 0 đến 1440 phút.",
+    "content.weekend_quota_min": "Hạn mức cuối tuần phải từ 0 đến 1440 phút.",
+    "content.schedule_slots": "Lịch tuần không hợp lệ.",
+}
+
+
+def lay_chinh_sach(request, child_id):
+    tra_ve = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/policy")
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if tra_ve.status_code != 200:
+        return None, tra_ve
+    return tra_ve.json(), tra_ve
+
+
+def trang_gio_dung_may(request, con, chinh_sach, nhap=None, thong_bao=None, loi_o=None):
+    """nhap: giá trị phụ huynh vừa nhập (khi trả lại form vì lỗi); không có thì lấy từ server."""
+    nd = chinh_sach["content"]
+    nhap = nhap or {"weekday": nd["weekday_quota_min"], "weekend": nd["weekend_quota_min"],
+                    "lich": nd["schedule_slots"]}
+    return templates.TemplateResponse(
+        request, "gio_dung_may.html",
+        {"con": con, "version": chinh_sach["version"], "luc_luu": chinh_sach.get("created_at"),
+         "nhap": nhap, "thu": THU, "gio_o": GIO_O, "thong_bao": thong_bao, "loi_o": loi_o or {},
+         "mui_gio": MUI_GIO},
+    )
+
+
+@app.get("/con/{child_id}/gio-dung-may")
+def xem_gio_dung_may(request: Request, child_id: str, ly_do: str = ""):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+    chinh_sach, tra_ve = lay_chinh_sach(request, child_id)
+    if chinh_sach is None:
+        return trang_loi(request, tra_ve)
+    return trang_gio_dung_may(request, con, chinh_sach, thong_bao=THONG_BAO.get(ly_do))
+
+
+def doc_so_phut(chuoi):
+    try:
+        so = int(chuoi)
+    except ValueError:
+        return None
+    return so if 0 <= so <= 1440 else None
+
+
+@app.post("/con/{child_id}/gio-dung-may")
+def luu_gio_dung_may(
+    request: Request,
+    child_id: str,
+    version: int = Form(0),
+    weekday: str = Form(""),
+    weekend: str = Form(""),
+    o: list[int] = Form([]),        # chỉ số các ô được tick (0–335); ô không tick thì trình duyệt không gửi
+):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+    chinh_sach, tra_ve = lay_chinh_sach(request, child_id)
+    if chinh_sach is None:
+        return trang_loi(request, tra_ve)
+
+    # Ghép 336 ô thành chuỗi 0/1 đúng như server cần
+    duoc_dung = {i for i in o if 0 <= i < 336}
+    lich = "".join("1" if i in duoc_dung else "0" for i in range(336))
+    nhap = {"weekday": weekday, "weekend": weekend, "lich": lich}
+
+    ngay_thuong, cuoi_tuan = doc_so_phut(weekday), doc_so_phut(weekend)
+    loi_o = {}
+    if ngay_thuong is None:
+        loi_o["weekday"] = LOI_CHINH_SACH["content.weekday_quota_min"]
+    if cuoi_tuan is None:
+        loi_o["weekend"] = LOI_CHINH_SACH["content.weekend_quota_min"]
+    if loi_o:
+        chinh_sach["version"] = version
+        return trang_gio_dung_may(request, con, chinh_sach, nhap, loi_o=loi_o)
+
+    # Chỉ thay 3 trường của trang này; luật ứng dụng, tên miền, nhóm nội dung, SafeSearch giữ nguyên
+    noi_dung = {**chinh_sach["content"], "weekday_quota_min": ngay_thuong,
+                "weekend_quota_min": cuoi_tuan, "schedule_slots": lich}
+    tra_ve = goi_api_dang_nhap(request, "POST", f"/children/{child_id}/policy/versions",
+                               json={"expected_version": version, "content": noi_dung})
+
+    if tra_ve.status_code == 201:
+        return RedirectResponse(f"/con/{child_id}/gio-dung-may?ly_do=da_luu_gio", status_code=303)
+    if tra_ve.status_code == 409 and ma_loi(tra_ve) == "VERSION_CONFLICT":
+        # chinh_sach vừa lấy ở trên là bản mới nhất: hiện bản đó, không ghi đè
+        return trang_gio_dung_may(request, con, chinh_sach, thong_bao=(
+            "Giờ dùng máy vừa được thay đổi ở nơi khác. Đây là bản mới nhất, "
+            "bạn kiểm tra lại rồi lưu lần nữa."))
+    if tra_ve.status_code == 422:
+        loi_o = {}
+        try:
+            for muc in tra_ve.json()["error"].get("details") or []:
+                truong = muc.get("field", "")
+                if truong == "content.weekday_quota_min":
+                    loi_o["weekday"] = LOI_CHINH_SACH[truong]
+                elif truong == "content.weekend_quota_min":
+                    loi_o["weekend"] = LOI_CHINH_SACH[truong]
+                elif truong == "content.schedule_slots":
+                    loi_o["lich"] = LOI_CHINH_SACH[truong]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+        if loi_o:
+            chinh_sach["version"] = version
+            return trang_gio_dung_may(request, con, chinh_sach, nhap, loi_o=loi_o)
     return trang_loi(request, tra_ve)
 
 

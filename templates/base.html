@@ -28,6 +28,14 @@
         o.setCustomValidity("Email chưa đúng dạng, ví dụ: ten@gmail.com.");
       } else if (v.tooShort) {
         o.setCustomValidity(`Cần ít nhất ${o.minLength} ký tự (đang có ${o.value.length}).`);
+      } else if (v.badInput) {
+        o.setCustomValidity("Vui lòng nhập một số.");
+      } else if (v.rangeOverflow) {
+        o.setCustomValidity(`Số phút lớn nhất là ${o.max}.`);
+      } else if (v.rangeUnderflow) {
+        o.setCustomValidity(`Số phút nhỏ nhất là ${o.min}.`);
+      } else if (v.stepMismatch) {
+        o.setCustomValidity("Vui lòng nhập số nguyên.");
       }
     }, true);
 
