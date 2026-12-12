@@ -1,0 +1,51 @@
+{#
+  Phần danh sách yêu cầu. Trang yeu_cau.html chèn vào khi mở trang;
+  HTMX gọi /con/<id>/yeu-cau/danh-sach mỗi 60 giây để yêu cầu mới tự hiện, không tải lại trang.
+  Đang gõ lời nhắn thì tạm bỏ qua lần làm mới (xem đoạn script trong yeu_cau.html).
+#}
+<div id="ds-yeu-cau"
+     hx-get="/con/{{ child_id }}/yeu-cau/danh-sach{% if tat_ca %}?tat_ca=1{% endif %}"
+     hx-trigger="every 60s"
+     hx-swap="outerHTML">
+
+  {% if cac_yc %}
+  <ul class="danh-sach">
+    {% for yc in cac_yc %}
+    <li>
+      <strong>
+        {% if yc.type == "ADDITIONAL_TIME" %}Xin thêm 15 phút
+        {% else %}Báo chặn nhầm trang {{ hien_ten_mien(yc.domain or "") }}{% endif %}
+      </strong>
+      <span>
+        <span class="nhan {{ {'PENDING': 'nhan-revoked', 'APPROVED': 'nhan-active'}.get(yc.status, 'nhan-removed') }}">
+          {{ TRANG_THAI_YC.get(yc.status, yc.status) }}</span>
+        {{ cach_day(yc.created_at) or "" }} · từ máy {{ ten_may.get(yc.device_id, "đã gỡ") }}
+      </span>
+
+      {% if yc.decision_note %}<span class="ghi-chu">Lời nhắn của bạn: {{ yc.decision_note }}</span>{% endif %}
+      {% if yc.grant_command %}
+      <span class="ghi-chu">{{ TRANG_THAI_LENH.get(yc.grant_command.status, yc.grant_command.status) }}</span>
+      {% endif %}
+      {% if yc.type == "BLOCKED_SITE" and yc.status == "APPROVED" and yc.domain %}
+      <span class="ghi-chu">Để con vào được trang này, hãy
+        <a href="/con/{{ child_id }}/luat-chan?ten_mien={{ yc.domain | urlencode }}">thêm luật "Luôn cho phép"</a>.</span>
+      {% endif %}
+
+      {% if yc.status == "PENDING" %}
+      <form method="post" action="/con/{{ child_id }}/yeu-cau/{{ yc.id }}" class="khung-tra-loi">
+        <input name="ghi_chu" maxlength="200" placeholder="Lời nhắn cho con (không bắt buộc)">
+        <div class="hai-nut">
+          <button type="submit" name="quyet_dinh" value="dong_y">Đồng ý</button>
+          <button type="submit" name="quyet_dinh" value="tu_choi" class="nut-phu">Từ chối</button>
+        </div>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>{% if tat_ca %}Con chưa gửi yêu cầu nào.{% else %}Không có yêu cầu nào đang chờ.{% endif %}</p>
+  {% endif %}
+
+  <p class="ghi-chu">Tự cập nhật mỗi 60 giây · lần cuối lúc {{ luc_cap_nhat }}</p>
+</div>

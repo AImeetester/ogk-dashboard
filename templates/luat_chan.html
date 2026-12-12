@@ -110,7 +110,8 @@
     <label><input type="radio" name="hanh_dong" value="BLOCK" checked> Chặn</label>
     <label><input type="radio" name="hanh_dong" value="ALLOW"> Luôn cho phép</label>
     <label for="ten_mien">Tên miền</label>
-    <input id="ten_mien" name="ten_mien" required maxlength="300" placeholder="vd: youtube.com">
+    <input id="ten_mien" name="ten_mien" required maxlength="300" placeholder="vd: youtube.com"
+           value="{{ hien_ten_mien(ten_mien_san) if ten_mien_san else '' }}">
     <label class="o-tick">
       <input type="checkbox" name="gom_ten_mien_con" value="co" checked>
       Gồm cả tên miền con (vd: m.youtube.com)

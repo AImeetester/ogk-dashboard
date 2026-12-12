@@ -36,6 +36,25 @@
       <span class="ghi-chu">{{ tb.os_version or "" }} · phiên bản {{ tb.agent_version or "?" }}
             · ghép ngày {{ ngay_vn(tb.enrolled_at) or "?" }}</span>
 
+      {% if tb.status == "ACTIVE" %}
+      {% set lc = lenh_cuoi.get(tb.id) %}
+      {% if lc %}
+      <span class="ghi-chu">Lệnh gần nhất: {{ TEN_LENH.get(lc.type, lc.type) }} ·
+        {{ TRANG_THAI_LENH_KHAN.get(lc.status, lc.status) }}
+        · {{ cach_day(lc.created_at) or "" }}</span>
+      {% endif %}
+      <!-- Lệnh khẩn: mỗi nút là một form POST; cùng một Idempotency-Key cho lần hiện trang này -->
+      <div class="nut-lenh">
+        {% for ma_lenh, ten_lenh in TEN_LENH.items() %}
+        <form method="post" action="/thiet-bi/{{ tb.id }}/lenh">
+          <input type="hidden" name="loai" value="{{ ma_lenh }}">
+          <input type="hidden" name="idempotency_key" value="{{ khoa_lenh[tb.id][ma_lenh] }}">
+          <button type="submit" class="nut-nho nut-lenh-{{ ma_lenh | lower }}">{{ ten_lenh }}</button>
+        </form>
+        {% endfor %}
+      </div>
+      {% endif %}
+
       {% if tb.status != "REMOVED" %}
       <span>
         <a href="/thiet-bi/{{ tb.id }}/doi-ten">Đổi tên</a>

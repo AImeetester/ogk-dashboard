@@ -557,6 +557,153 @@ def go_thiet_bi(request: Request, device_id: str):
 dang_bao_tri = False
 
 
+# ---- Lệnh khẩn (contract: Command): LOCK, UNLOCK, GRANT_EXTRA_TIME ----
+
+cac_lenh = []       # mới nhất ở cuối
+
+
+def tao_lenh(device_id, loai, nguon="PARENT", child_request_id=None):
+    bay_gio_ = datetime.now(timezone.utc)
+    het_han = bay_gio_ + (timedelta(minutes=10) if loai in ("LOCK", "UNLOCK") else timedelta(hours=12))
+    lenh = {"id": str(uuid.uuid4()), "device_id": device_id, "type": loai,
+            "grant_minutes": 15 if loai == "GRANT_EXTRA_TIME" else None,
+            "seq": len(cac_lenh) + 1, "status": "PENDING", "origin": nguon,
+            "child_request_id": child_request_id, "created_at": bay_gio(),
+            "expires_at": het_han.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "delivered_at": None, "acknowledged_at": None, "completed_at": None, "failure_code": None}
+    # Lệnh LOCK/UNLOCK mới thay thế lệnh LOCK/UNLOCK cũ chưa xong
+    if loai in ("LOCK", "UNLOCK"):
+        for cu in cac_lenh:
+            if (cu["device_id"] == device_id and cu["type"] in ("LOCK", "UNLOCK")
+                    and cu["status"] in ("PENDING", "DELIVERED", "ACKNOWLEDGED")):
+                cu["status"] = "SUPERSEDED"
+    cac_lenh.append(lenh)
+    return lenh
+
+
+@app.post("/api/v1/devices/{device_id}/commands")
+def gui_lenh(request: Request, device_id: str, du_lieu: dict = Body(...)):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    tb = tim_thiet_bi(phien["email"], device_id)
+    if tb is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    khoa = request.headers.get("idempotency-key")
+    if not khoa:
+        return loi(400, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header required")
+    da_dung = khoa_da_dung.get((phien["email"], khoa))
+    if da_dung is not None:
+        ghi_log(request, f"lệnh {du_lieu.get('type')}: Idempotency-Key đã dùng, không gửi trùng")
+        return JSONResponse(status_code=200, content=da_dung["tra_ve"],
+                            headers={"Idempotent-Replayed": "true"})
+    if set(du_lieu) != {"type"} or du_lieu["type"] not in ("LOCK", "UNLOCK", "GRANT_EXTRA_TIME"):
+        return loi_422([{"field": "type", "issue": "INVALID_ENUM"}])
+    if tb["status"] != "ACTIVE":
+        return loi(409, "CONFLICT", "Device is not active")
+    lenh = tao_lenh(device_id, du_lieu["type"])
+    khoa_da_dung[(phien["email"], khoa)] = {"than": du_lieu, "tra_ve": lenh}
+    ghi_log(request, f"lệnh {lenh['type']} cho {tb['name']} (seq {lenh['seq']})")
+    return JSONResponse(status_code=201, content=lenh)
+
+
+@app.get("/api/v1/devices/{device_id}/commands")
+def ds_lenh(request: Request, device_id: str, limit: int = 20):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if tim_thiet_bi(phien["email"], device_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    ds = [l for l in reversed(cac_lenh) if l["device_id"] == device_id][:max(1, min(limit, 100))]
+    return {"items": ds, "next_cursor": None}
+
+
+# ---- Yêu cầu của trẻ (contract: ChildRequest) ----
+# Contract chỉ có 2 loại: ADDITIONAL_TIME (luôn 15 phút) và BLOCKED_SITE (kèm tên miền).
+
+def tao_yeu_cau(child_id, device_id, loai, ten_mien=None, trang_thai="PENDING", phut_truoc=0):
+    luc = datetime.now(timezone.utc) - timedelta(minutes=phut_truoc)
+    return {"id": str(uuid.uuid4()), "child_id": child_id, "device_id": device_id, "type": loai,
+            "domain": ten_mien, "status": trang_thai,
+            "created_at": luc.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "decided_at": None, "decision_note": None, "grant_command": None}
+
+
+_may_an = cac_thiet_bi[0]["id"]
+cac_yeu_cau = [
+    tao_yeu_cau(_an, _may_an, "ADDITIONAL_TIME", phut_truoc=3),
+    tao_yeu_cau(_an, _may_an, "BLOCKED_SITE", "vi.wikipedia.org", phut_truoc=20),
+    tao_yeu_cau(_an, _may_an, "ADDITIONAL_TIME", trang_thai="REJECTED", phut_truoc=300),
+]
+cac_yeu_cau[2].update(decided_at=bay_gio(), decision_note="Hôm nay con dùng nhiều rồi")
+
+
+def tim_yeu_cau(email, request_id):
+    cua_ho = {c["id"] for c in cac_con.get(email, [])}
+    for yc in cac_yeu_cau:
+        if yc["id"] == request_id and yc["child_id"] in cua_ho:
+            return yc
+    return None
+
+
+@app.get("/api/v1/children/{child_id}/requests")
+def ds_yeu_cau(request: Request, child_id: str, status: str = "", cursor: str = ""):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    if status and status not in ("PENDING", "APPROVED", "REJECTED", "EXPIRED"):
+        return loi_422([{"field": "status", "issue": "INVALID_ENUM"}])
+    if request.headers.get("x-ogk-background") == "1":
+        ghi_log(request, "làm mới danh sách yêu cầu (chạy nền)")
+    ds = [yc for yc in reversed(cac_yeu_cau)                      # mới nhất trước
+          if yc["child_id"] == child_id and (not status or yc["status"] == status)]
+    return {"items": ds, "next_cursor": None}
+
+
+def quyet_dinh(request, request_id, dong_y, du_lieu):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    yc = tim_yeu_cau(phien["email"], request_id)
+    if yc is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    ghi_chu = (du_lieu or {}).get("note")
+    if ghi_chu is not None and (not isinstance(ghi_chu, str) or len(ghi_chu) > 200):
+        return loi_422([{"field": "note", "issue": "LENGTH"}])
+    if yc["status"] == "EXPIRED":
+        return loi(409, "REQUEST_EXPIRED", "Request expired")
+    if yc["status"] != "PENDING":
+        return loi(409, "REQUEST_ALREADY_RESOLVED", "Request already resolved")
+    if dong_y and yc["type"] == "ADDITIONAL_TIME":
+        tb = next((t for t in cac_thiet_bi if t["id"] == yc["device_id"]), None)
+        if tb is None or tb["status"] != "ACTIVE":
+            return loi(409, "TARGET_DEVICE_INACTIVE", "Target device is not active")
+        # Đồng ý xin thêm giờ = tạo đúng một lệnh GRANT_EXTRA_TIME 15 phút
+        lenh = tao_lenh(yc["device_id"], "GRANT_EXTRA_TIME", "CHILD_REQUEST", yc["id"])
+        yc["grant_command"] = {"command_id": lenh["id"], "status": lenh["status"]}
+    yc.update(status="APPROVED" if dong_y else "REJECTED", decided_at=bay_gio(),
+              decision_note=ghi_chu or None)
+    ghi_log(request, f"{'đồng ý' if dong_y else 'từ chối'} yêu cầu {yc['type']}"
+                     f"{' ' + yc['domain'] if yc['domain'] else ''}")
+    return yc
+
+
+@app.post("/api/v1/child-requests/{request_id}/approve")
+def dong_y_yeu_cau(request: Request, request_id: str, du_lieu: dict = Body(None)):
+    return quyet_dinh(request, request_id, True, du_lieu)
+
+
+@app.post("/api/v1/child-requests/{request_id}/reject")
+def tu_choi_yeu_cau(request: Request, request_id: str, du_lieu: dict = Body(None)):
+    return quyet_dinh(request, request_id, False, du_lieu)
+
+
 # ---- Chính sách giờ dùng máy (US3) ----
 
 def chinh_sach_mac_dinh():
@@ -761,6 +908,41 @@ def test_bat_doi_mat_khau():
     # Giả lập admin cấp lại mật khẩu tạm: phụ huynh Test phải đổi mật khẩu
     TAI_KHOAN["phuhuynh@test.vn"]["must_change_password"] = True
     return {"phuhuynh@test.vn": "phải đổi mật khẩu"}
+
+
+@app.get("/test/tao-yeu-cau")
+def test_tao_yeu_cau(loai: str = "ADDITIONAL_TIME", ten_mien: str = "scratch.mit.edu"):
+    # Giả lập bé An gửi yêu cầu từ Tray: ?loai=BLOCKED_SITE&ten_mien=... để báo chặn nhầm
+    yc = tao_yeu_cau(_an, _may_an, loai, ten_mien if loai == "BLOCKED_SITE" else None)
+    cac_yeu_cau.append(yc)
+    return yc
+
+
+@app.get("/test/lenh-xong")
+def test_lenh_xong():
+    # Giả lập máy của con đã nhận và làm xong mọi lệnh đang chờ
+    so = 0
+    for l in cac_lenh:
+        if l["status"] in ("PENDING", "DELIVERED", "ACKNOWLEDGED"):
+            l.update(status="EXECUTED", delivered_at=bay_gio(), acknowledged_at=bay_gio(),
+                     completed_at=bay_gio())
+            so += 1
+    for yc in cac_yeu_cau:
+        if yc["grant_command"]:
+            l = next(x for x in cac_lenh if x["id"] == yc["grant_command"]["command_id"])
+            yc["grant_command"]["status"] = l["status"]
+    return {"da_xong": so}
+
+
+@app.get("/test/het-han-yeu-cau")
+def test_het_han_yeu_cau():
+    # Mọi yêu cầu đang chờ chuyển sang hết hạn (thử lỗi 409 REQUEST_EXPIRED)
+    so = 0
+    for yc in cac_yeu_cau:
+        if yc["status"] == "PENDING":
+            yc["status"] = "EXPIRED"
+            so += 1
+    return {"da_het_han": so}
 
 
 @app.get("/test/bao-tri")

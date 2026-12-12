@@ -230,3 +230,14 @@ a.nut {
   color: #d93025;
   border: 1px solid #d93025;
 }
+
+/* Yêu cầu của trẻ (B9c) */
+.khung-tra-loi { margin-top: 6px; }
+.hai-nut { display: flex; gap: 8px; }
+.hai-nut button { margin-top: 8px; }
+
+/* Lệnh khẩn (B9d) */
+.nut-lenh { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+.nut-lenh form { margin: 0; }
+.nut-lenh .nut-nho { color: #1f6feb; border-color: #1f6feb; }
+.nut-lenh .nut-lenh-lock { color: #d93025; border-color: #d93025; }

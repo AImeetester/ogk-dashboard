@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Yêu cầu của {{ con.display_name }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<div class="hop">
+  <h1>Yêu cầu của {{ con.display_name }}</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <p class="ghi-chu">Con gửi yêu cầu từ biểu tượng OpenGuard Kids trên máy. Mỗi yêu cầu đều cần
+     bạn trả lời; con sẽ thấy câu trả lời và lời nhắn của bạn.</p>
+
+  <p class="phan-trang">
+    {% if tat_ca %}
+    <a href="/con/{{ con.id }}/yeu-cau">« Chỉ yêu cầu đang chờ</a>
+    {% else %}
+    <a href="/con/{{ con.id }}/yeu-cau?tat_ca=1">Xem tất cả, kể cả đã trả lời »</a>
+    {% endif %}
+  </p>
+
+  {% include "ds_yeu_cau.html" %}
+</div>
+
+<script>
+  // Trước mỗi lần HTMX tự làm mới danh sách: nếu bố mẹ đang gõ lời nhắn (ô đang chọn hoặc đã có chữ)
+  // thì bỏ qua lần này, để khung mới không xóa mất chữ. 60 giây sau HTMX sẽ thử lại.
+  document.body.addEventListener("htmx:beforeRequest", (su_kien) => {
+    const khung = su_kien.detail.elt;
+    if (khung.id !== "ds-yeu-cau") return;
+    const dangGo = [...khung.querySelectorAll("input[name=ghi_chu]")]
+      .some((o) => o.value || o === document.activeElement);
+    if (dangGo) su_kien.preventDefault();
+  });
+</script>
+{% endblock %}

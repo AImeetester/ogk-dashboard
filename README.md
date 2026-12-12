@@ -82,8 +82,13 @@ Tắt và chạy lại `fake_api.py` là dữ liệu về như ban đầu.
 | `/test/xoa-ma` | Xóa các mã ghép chưa dùng (sau khi chạm giới hạn 3 mã) |
 | `/test/doi-online` | Đảo online/offline các thiết bị: xem HTMX tự làm mới |
 | `/test/bao-tri` | Bật/tắt bảo trì: `/health/ready` trả 503 |
+| `/test/tao-yeu-cau` | Giả lập bé An gửi "xin thêm giờ"; `?loai=BLOCKED_SITE&ten_mien=scratch.mit.edu` để báo chặn nhầm |
+| `/test/het-han-yeu-cau` | Mọi yêu cầu đang chờ chuyển sang hết hạn |
+| `/test/lenh-xong` | Giả lập máy của con đã làm xong mọi lệnh đang chờ |
 
 Các đường dẫn `/test/...` **chỉ có trong API giả**, server thật không có.
+
+Yêu cầu của trẻ, lệnh khẩn (và báo cáo, nhật ký, xóa dữ liệu) đã có trong `openapi.yaml` nhưng **server chưa cài**: Dashboard làm theo contract và đã chạy với API giả; khi server cài xong các route này thì Dashboard dùng được ngay.
 
 ## Chạy với server thật
 
@@ -159,6 +164,8 @@ location / {
 | F4, F5 thiết bị (n trẻ : m thiết bị) | `/con/<id>/thiet-bi`: online/offline, đổi tên, thu hồi, gỡ; HTMX tự làm mới 60 giây kèm `X-OGK-Background: 1` |
 | F1 hạn mức ngày thường / cuối tuần, lịch tuần 7 × 48 ô | `/con/<id>/gio-dung-may`: lưu phiên bản mới của chính sách (`expected_version`, 409), giữ nguyên các phần khác của chính sách |
 | F2 luật chặn: 6 nhóm nội dung, SafeSearch, luật ứng dụng, luật tên miền, trang miễn chặn | `/con/<id>/luat-chan`: mỗi phần lưu thành phiên bản chính sách mới; lỗi theo `details[].issue` (`EXEMPTION_CONFLICT`, `DUPLICATE`…), cảnh báo `EXEMPTION_PRESERVED` |
+| F3, NT3 duyệt yêu cầu của trẻ (xin thêm 15 phút, báo chặn nhầm trang) | `/con/<id>/yeu-cau`: Đồng ý / Từ chối kèm lời nhắn; xử lý 409 `REQUEST_ALREADY_RESOLVED`, `REQUEST_EXPIRED`, `TARGET_DEVICE_INACTIVE`; HTMX tự làm mới 60 giây (bỏ qua khi đang gõ lời nhắn) |
+| F4 lệnh khẩn: khóa ngay, mở khóa, cộng 15 phút | Nút trên từng máy ở `/con/<id>/thiet-bi`; `POST /devices/<id>/commands` kèm `Idempotency-Key`; hiện trạng thái lệnh gần nhất |
 | Mục 2.2 giao diện, dùng được trên điện thoại | `static/style.css`; trang lỗi hiện `request_id`; `/health/ready` khi mở trang đăng nhập |
 
 Văn bản đồng ý v1 trong `templates/ma_ghep.html` phải khớp với màn hình "OpenGuard Kids thu thập gì?" của Tray và với PRIVACY.md. Sửa văn bản thì đổi `PHIEN_BAN_DONG_Y` và báo nhóm server.
@@ -167,10 +174,10 @@ Văn bản đồng ý v1 trong `templates/ma_ghep.html` phải khớp với màn
 
 - **IP trong nhật ký:** server chỉ lấy IP của bên kết nối trực tiếp, nên mọi phụ huynh đi qua Dashboard đều có chung IP của Dashboard. Ảnh hưởng: nhật ký kiểm toán (F4) ghi IP của Dashboard; giới hạn 20 lần đăng nhập / 15 phút / IP dùng chung cho mọi phụ huynh. Cách khắc phục: server tin `X-Forwarded-For` khi request đến từ Dashboard. Theo `openapi.yaml`, server có cấu hình `OGK_TRUSTED_PROXIES` cho việc này: thêm địa chỉ của Dashboard (ví dụ `127.0.0.1` nếu chạy cùng VPS và gọi API qua `http://127.0.0.1`) là xong, Dashboard không phải sửa gì.
 - **Phiên trong bộ nhớ:** khởi động lại app thì phụ huynh phải đăng nhập lại; chỉ chạy được 1 tiến trình.
-- **Chưa làm (B9, server chưa có route):** lệnh khẩn, duyệt yêu cầu của trẻ, báo cáo, nhật ký kiểm toán, xóa dữ liệu của trẻ. Một phần chờ server có route.
+- **Chưa làm (B9):** báo cáo, nhật ký kiểm toán, xóa dữ liệu của trẻ. Một phần chờ server có route.
 - **Không có trang quản trị** (nhóm đã chốt): tài khoản phụ huynh do server cấp.
 
-## Lưu ý cho người sửa code
+## Lưu ý cho người sửa code 
 
 1. Trang cần đăng nhập thì gọi API qua `goi_api_dang_nhap`, **không** gọi `http_api` trực tiếp: hàm này lo cookie, CSRF, thử lại khi `CSRF_FAILED`, hết phiên, bắt đổi mật khẩu.
 2. Xử lý lỗi theo `error.code` (và `details[].field` cho lỗi 422), **không** dựa vào `message` của server.

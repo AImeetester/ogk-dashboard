@@ -64,6 +64,16 @@ THONG_BAO = {
     "mat_ket_noi": "Không kết nối được máy chủ OpenGuard Kids. Vui lòng thử lại sau.",
     "da_luu_gio": "Đã lưu giờ dùng máy. Máy của con sẽ nhận luật mới trong vài giây.",
     "da_luu_luat": "Đã lưu luật chặn. Máy của con sẽ nhận luật mới trong vài giây.",
+    "da_dong_y": "Đã đồng ý. Con sẽ thấy câu trả lời trên máy.",
+    "da_tu_choi": "Đã từ chối. Con sẽ thấy câu trả lời trên máy.",
+    "yc_da_xu_ly": "Yêu cầu này đã được trả lời trước đó (có thể ở tab hoặc máy khác).",
+    "yc_het_han": "Yêu cầu này đã hết hạn nên không trả lời được nữa.",
+    "may_khong_hoat_dong": "Máy gửi yêu cầu đã bị thu hồi hoặc gỡ nên không cộng giờ được.",
+    "khong_thay_yc": "Không tìm thấy yêu cầu này.",
+    "da_gui_LOCK": "Đã gửi lệnh khóa máy. Máy của con sẽ khóa trong vài giây nếu đang trực tuyến.",
+    "da_gui_UNLOCK": "Đã gửi lệnh mở khóa. Máy của con sẽ mở trong vài giây nếu đang trực tuyến.",
+    "da_gui_GRANT_EXTRA_TIME": "Đã gửi lệnh cộng 15 phút cho hôm nay.",
+    "lenh_khong_gui_duoc": "Không gửi được lệnh: thiết bị không còn hoạt động.",
 }
 
 NHOM_TUOI = {
@@ -845,7 +855,20 @@ def du_lieu_ds_thiet_bi(request, child_id, da_go, nen=False):
         raise CanChuyenTrang("/con?ly_do=khong_thay_con")
     if tra_ve.status_code != 200:
         return None, tra_ve
-    return {"child_id": child_id, "da_go": da_go, "cac_thiet_bi": tra_ve.json(),
+    cac_thiet_bi = tra_ve.json()
+    # Lệnh khẩn gần nhất của mỗi máy đang hoạt động (để biết máy đã làm theo chưa)
+    lenh_cuoi = {}
+    for tb in cac_thiet_bi:
+        if tb.get("status") == "ACTIVE":
+            tl = goi_api_dang_nhap(request, "GET", f"/devices/{tb['id']}/commands",
+                                   params={"limit": 1}, nen=nen)
+            if tl.status_code == 200 and tl.json().get("items"):
+                lenh_cuoi[tb["id"]] = tl.json()["items"][0]
+    return {"child_id": child_id, "da_go": da_go, "cac_thiet_bi": cac_thiet_bi,
+            "lenh_cuoi": lenh_cuoi,
+            # Mỗi nút lệnh của mỗi máy một Idempotency-Key riêng cho lần hiện trang này
+            "khoa_lenh": {tb["id"]: {loai: str(uuid.uuid4()) for loai in ("LOCK", "UNLOCK", "GRANT_EXTRA_TIME")}
+                          for tb in cac_thiet_bi if tb.get("status") == "ACTIVE"},
             "luc_cap_nhat": datetime.now(GIO_VN).strftime("%H:%M:%S")}, tra_ve
 
 
@@ -940,6 +963,40 @@ def doi_ten_tb(request: Request, device_id: str, name: str = Form(""), version: 
     if tra_ve.status_code == 422:
         tb["version"] = version
         return trang_doi_ten_tb(request, tb, ten, loi_o={"name": "Tên phải dài 1–64 ký tự."})
+    return trang_loi(request, tra_ve)
+
+
+# ---- Lệnh khẩn (B9d, F4): khóa ngay, mở khóa, cộng 15 phút ----
+
+TEN_LENH = {"LOCK": "Khóa ngay", "UNLOCK": "Mở khóa", "GRANT_EXTRA_TIME": "Cộng 15 phút"}
+TRANG_THAI_LENH_KHAN = {
+    "PENDING": "Đang gửi tới máy", "DELIVERED": "Máy đã nhận", "ACKNOWLEDGED": "Máy đang xử lý",
+    "EXECUTED": "Máy đã làm xong", "FAILED": "Máy không làm được",
+    "EXPIRED": "Hết hạn, máy chưa nhận", "SUPERSEDED": "Bị thay bằng lệnh mới hơn",
+}
+templates.env.globals.update(TEN_LENH=TEN_LENH, TRANG_THAI_LENH_KHAN=TRANG_THAI_LENH_KHAN)
+
+
+@app.post("/thiet-bi/{device_id}/lenh")
+def gui_lenh_khan(request: Request, device_id: str, loai: str = Form(""),
+                  idempotency_key: str = Form("")):
+    can_phu_huynh(request)
+    tb, tra_ve = lay_thiet_bi(request, device_id)
+    if tb is None:
+        return trang_loi(request, tra_ve)
+    if loai not in TEN_LENH:
+        return ve_ds_thiet_bi(tb, "tb_da_doi")
+    try:
+        khoa = str(uuid.UUID(idempotency_key))
+    except ValueError:
+        khoa = str(uuid.uuid4())
+    # Idempotency-Key: mạng chập chờn mà bấm lại thì server không tạo lệnh thứ hai
+    tra_ve = goi_api_dang_nhap(request, "POST", f"/devices/{tb['id']}/commands",
+                               json={"type": loai}, them_header={"Idempotency-Key": khoa})
+    if tra_ve.status_code in (200, 201):
+        return ve_ds_thiet_bi(tb, f"da_gui_{loai}")
+    if tra_ve.status_code in (404, 409):
+        return ve_ds_thiet_bi(tb, "lenh_khong_gui_duoc")
     return trang_loi(request, tra_ve)
 
 
@@ -1191,13 +1248,15 @@ def kiem_tra_ly_do(ly_do):
     return None
 
 
-def trang_luat_chan(request, con, chinh_sach, thong_bao=None, loi=None, canh_bao=None):
+def trang_luat_chan(request, con, chinh_sach, thong_bao=None, loi=None, canh_bao=None,
+                    ten_mien_san=""):
     """loi: {"nhom" | "ung_dung" | "ten_mien": câu lỗi} hiện ngay dưới phần tương ứng."""
     return templates.TemplateResponse(
         request, "luat_chan.html",
         {"con": con, "version": chinh_sach["version"], "nd": chinh_sach["content"],
          "mien_chan": chinh_sach.get("exemptions") or [], "nhom_noi_dung": NHOM_NOI_DUNG,
-         "thong_bao": thong_bao, "loi": loi or {}, "canh_bao": canh_bao or []},
+         "thong_bao": thong_bao, "loi": loi or {}, "canh_bao": canh_bao or [],
+         "ten_mien_san": ten_mien_san},
     )
 
 
@@ -1217,13 +1276,16 @@ def mo_luat_chan(request, child_id):
 
 
 @app.get("/con/{child_id}/luat-chan")
-def xem_luat_chan(request: Request, child_id: str, ly_do: str = ""):
+def xem_luat_chan(request: Request, child_id: str, ly_do: str = "", ten_mien: str = ""):
     con, chinh_sach, loi_trang = mo_luat_chan(request, child_id)
     if loi_trang:
         return loi_trang
     ma, phien = lay_phien(request)
     canh_bao = phien.pop("canh_bao_luat", []) if phien else []   # cảnh báo chỉ hiện một lần
-    return trang_luat_chan(request, con, chinh_sach, THONG_BAO.get(ly_do), canh_bao=canh_bao)
+    # Đến từ yêu cầu "chặn nhầm": điền sẵn tên miền vào ô "Thêm luật trang web" (Jinja tự escape)
+    ten_mien_san = chuan_hoa_ten_mien(ten_mien)[:253] if ten_mien else ""
+    return trang_luat_chan(request, con, chinh_sach, THONG_BAO.get(ly_do), canh_bao=canh_bao,
+                           ten_mien_san=ten_mien_san)
 
 
 def luu_luat(request, con, chinh_sach, version, noi_dung, phan):
@@ -1336,6 +1398,102 @@ def xoa_luat(request: Request, child_id: str, loai: str, version: int = Form(0),
     # version cũ: nếu luật đã đổi ở nơi khác thì server trả 409, không xóa nhầm luật khác
     return luu_luat(request, con, chinh_sach, version, noi_dung,
                     "ung_dung" if loai == "ung-dung" else "ten_mien")
+
+
+# ---- Yêu cầu của trẻ (B9c, F3, NT3): duyệt / từ chối ----
+
+TRANG_THAI_YC = {"PENDING": "Đang chờ", "APPROVED": "Đã đồng ý",
+                 "REJECTED": "Đã từ chối", "EXPIRED": "Đã hết hạn"}
+TRANG_THAI_LENH = {
+    "PENDING": "Đang gửi lệnh cộng giờ tới máy",
+    "DELIVERED": "Máy đã nhận lệnh cộng giờ",
+    "ACKNOWLEDGED": "Máy đang cộng giờ",
+    "EXECUTED": "Đã cộng 15 phút trên máy của con",
+    "FAILED": "Máy không cộng giờ được",
+    "EXPIRED": "Lệnh cộng giờ đã hết hạn",
+    "SUPERSEDED": "Lệnh cộng giờ bị thay bằng lệnh mới hơn",
+}
+LOI_YC = {"REQUEST_ALREADY_RESOLVED": "yc_da_xu_ly", "REQUEST_EXPIRED": "yc_het_han",
+          "TARGET_DEVICE_INACTIVE": "may_khong_hoat_dong"}
+
+templates.env.globals.update(TRANG_THAI_YC=TRANG_THAI_YC, TRANG_THAI_LENH=TRANG_THAI_LENH)
+
+
+def du_lieu_ds_yeu_cau(request, child_id, tat_ca, nen=False):
+    """Danh sách yêu cầu (mới nhất trước) + tên máy gửi. Trả (dict, tra_ve)."""
+    params = None if tat_ca else {"status": "PENDING"}
+    tra_ve = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/requests",
+                               params=params, nen=nen)
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if tra_ve.status_code != 200:
+        return None, tra_ve
+    cac_yc = tra_ve.json().get("items", [])
+
+    # Đổi device_id thành tên máy cho phụ huynh dễ hiểu
+    ten_may = {}
+    tra_ve_tb = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/devices", nen=nen)
+    if tra_ve_tb.status_code == 200:
+        ten_may = {tb["id"]: tb["name"] for tb in tra_ve_tb.json()}
+    return {"child_id": child_id, "tat_ca": tat_ca, "cac_yc": cac_yc, "ten_may": ten_may,
+            "luc_cap_nhat": datetime.now(GIO_VN).strftime("%H:%M:%S")}, tra_ve
+
+
+@app.get("/con/{child_id}/yeu-cau")
+def trang_yeu_cau(request: Request, child_id: str, tat_ca: int = 0, ly_do: str = ""):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+    ds, tra_ve = du_lieu_ds_yeu_cau(request, child_id, bool(tat_ca))
+    if ds is None:
+        return trang_loi(request, tra_ve)
+    return templates.TemplateResponse(
+        request, "yeu_cau.html", {"con": con, "thong_bao": THONG_BAO.get(ly_do), **ds}
+    )
+
+
+@app.get("/con/{child_id}/yeu-cau/danh-sach")
+def phan_ds_yeu_cau(request: Request, child_id: str, tat_ca: int = 0):
+    """Phần danh sách cho HTMX tự làm mới (giống danh sách thiết bị, chạy nền)."""
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    ds, tra_ve = du_lieu_ds_yeu_cau(request, child_id, bool(tat_ca), nen=True)
+    if ds is None:
+        return Response(status_code=204)
+    return templates.TemplateResponse(request, "ds_yeu_cau.html", ds)
+
+
+@app.post("/con/{child_id}/yeu-cau/{request_id}")
+def tra_loi_yeu_cau(request: Request, child_id: str, request_id: str,
+                    quyet_dinh: str = Form(""), ghi_chu: str = Form("")):
+    can_phu_huynh(request)
+    child_id, request_id = ma_hop_le(child_id), ma_hop_le(request_id)
+    if child_id is None or request_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if quyet_dinh not in ("dong_y", "tu_choi"):
+        return RedirectResponse(f"/con/{child_id}/yeu-cau", status_code=303)
+
+    ghi_chu = ghi_chu.strip()[:200]
+    duong = "approve" if quyet_dinh == "dong_y" else "reject"
+    # Lời nhắn của bố mẹ không bắt buộc; không có thì không gửi thân request
+    tra_ve = goi_api_dang_nhap(request, "POST", f"/child-requests/{request_id}/{duong}",
+                               json={"note": ghi_chu} if ghi_chu else None)
+
+    if tra_ve.status_code == 200:
+        ly_do = "da_dong_y" if quyet_dinh == "dong_y" else "da_tu_choi"
+    elif tra_ve.status_code == 404:
+        ly_do = "khong_thay_yc"
+    elif tra_ve.status_code == 409 and ma_loi(tra_ve) in LOI_YC:
+        ly_do = LOI_YC[ma_loi(tra_ve)]
+    else:
+        return trang_loi(request, tra_ve)
+    return RedirectResponse(f"/con/{child_id}/yeu-cau?ly_do={ly_do}", status_code=303)
 
 
 if __name__ == "__main__":
