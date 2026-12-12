@@ -84,6 +84,7 @@ Tắt và chạy lại `fake_api.py` là dữ liệu về như ban đầu.
 | `/test/bao-tri` | Bật/tắt bảo trì: `/health/ready` trả 503 |
 | `/test/tao-yeu-cau` | Giả lập bé An gửi "xin thêm giờ"; `?loai=BLOCKED_SITE&ten_mien=scratch.mit.edu` để báo chặn nhầm |
 | `/test/het-han-yeu-cau` | Mọi yêu cầu đang chờ chuyển sang hết hạn |
+| `/test/xac-nhan-xoa` | Giả lập các máy đã xóa xong bộ đệm sau khi phụ huynh bấm xóa dữ liệu |
 | `/test/lenh-xong` | Giả lập máy của con đã làm xong mọi lệnh đang chờ |
 
 Các đường dẫn `/test/...` **chỉ có trong API giả**, server thật không có.
@@ -165,7 +166,9 @@ location / {
 | F1 hạn mức ngày thường / cuối tuần, lịch tuần 7 × 48 ô | `/con/<id>/gio-dung-may`: lưu phiên bản mới của chính sách (`expected_version`, 409), giữ nguyên các phần khác của chính sách |
 | F2 luật chặn: 6 nhóm nội dung, SafeSearch, luật ứng dụng, luật tên miền, trang miễn chặn | `/con/<id>/luat-chan`: mỗi phần lưu thành phiên bản chính sách mới; lỗi theo `details[].issue` (`EXEMPTION_CONFLICT`, `DUPLICATE`…), cảnh báo `EXEMPTION_PRESERVED` |
 | F3, NT3 duyệt yêu cầu của trẻ (xin thêm 15 phút, báo chặn nhầm trang) | `/con/<id>/yeu-cau`: Đồng ý / Từ chối kèm lời nhắn; xử lý 409 `REQUEST_ALREADY_RESOLVED`, `REQUEST_EXPIRED`, `TARGET_DEVICE_INACTIVE`; HTMX tự làm mới 60 giây (bỏ qua khi đang gõ lời nhắn) |
-| F3 báo cáo: thời lượng theo ngày và tuần, top 10 ứng dụng, top 10 tên miền, số lần bị chặn | `/con/<id>/bao-cao` (7 ngày) và `?kieu=tuan` (8 tuần): gọi 4 route `/children/<id>/reports/...` cùng khoảng ngày theo múi giờ của con; biểu đồ cột vẽ bằng HTML, không cần thư viện; ghi rõ ứng dụng là thời gian chạy, tên miền là số lần tra cứu (ước lượng) |
+| F3 báo cáo: thời lượng theo ngày và tuần, top 10 ứng dụng, top 10 tên miền, số lần bị chặn | `/con/<id>/bao-cao` (7 ngày) và `?kieu=tuan` (8 tuần): gọi 4 route `/children/<id>/reports/...` cùng khoảng ngày theo múi giờ của con; biểu đồ cột vẽ bằng thẻ `<progress>` (xanh = đã dùng, xám = hạn mức), không cần thư viện; ghi rõ ứng dụng là thời gian chạy, tên miền là số lần tra cứu (ước lượng) |
+| F4 nhật ký kiểm toán: ai, lúc nào, IP nào, giá trị cũ và mới | `/con/<id>/nhat-ky`: `GET /children/<id>/policy-history` (phân trang `next_cursor`); `so_sanh_chinh_sach` so `previous_value` với `new_value`, mỗi mục thay đổi một dòng (hạn mức, lịch, SafeSearch, từng nhóm, từng luật ứng dụng / trang web) |
+| F3 nút "Xóa toàn bộ dữ liệu của con tôi" (server và bộ đệm của agent) | `/con/<id>/xoa-du-lieu`: phải tick xác nhận; `POST /children/<id>/activity-deletions` thân `{}` (xóa toàn bộ) kèm `Idempotency-Key`; hiện trạng thái xóa trên server và từng máy (`PENDING`, `DELIVERED`, `CONFIRMED`, `UNCONFIRMABLE`) |
 | F4 lệnh khẩn: khóa ngay, mở khóa, cộng 15 phút | Nút trên từng máy ở `/con/<id>/thiet-bi`; `POST /devices/<id>/commands` kèm `Idempotency-Key`; hiện trạng thái lệnh gần nhất |
 | Mục 2.2 giao diện, dùng được trên điện thoại | `static/style.css`; trang lỗi hiện `request_id`; `/health/ready` khi mở trang đăng nhập |
 
@@ -175,8 +178,9 @@ Văn bản đồng ý v1 trong `templates/ma_ghep.html` phải khớp với màn
 
 - **IP trong nhật ký:** server chỉ lấy IP của bên kết nối trực tiếp, nên mọi phụ huynh đi qua Dashboard đều có chung IP của Dashboard. Ảnh hưởng: nhật ký kiểm toán (F4) ghi IP của Dashboard; giới hạn 20 lần đăng nhập / 15 phút / IP dùng chung cho mọi phụ huynh. Cách khắc phục: server tin `X-Forwarded-For` khi request đến từ Dashboard. Theo `openapi.yaml`, server có cấu hình `OGK_TRUSTED_PROXIES` cho việc này: thêm địa chỉ của Dashboard (ví dụ `127.0.0.1` nếu chạy cùng VPS và gọi API qua `http://127.0.0.1`) là xong, Dashboard không phải sửa gì.
 - **Phiên trong bộ nhớ:** khởi động lại app thì phụ huynh phải đăng nhập lại; chỉ chạy được 1 tiến trình.
-- **Chưa làm (B9):** nhật ký kiểm toán, xóa dữ liệu của trẻ.
-- **Báo cáo chờ server:** theo Tài liệu tích hợp API v2, các route báo cáo thuộc "các story sau", server có thể chưa cài. Dashboard đã làm đúng `openapi.yaml` và thử với API giả; server chưa có thì trang báo cáo hiện trang lỗi kèm `request_id`.
+- **Báo cáo, nhật ký, xóa dữ liệu chờ server:** theo Tài liệu tích hợp API v2, các route `/children/<id>/reports/...`, `/children/<id>/policy-history` (phía phụ huynh, US7) và `/children/<id>/activity-deletions` thuộc các story sau, server có thể chưa cài. Dashboard đã làm đúng `openapi.yaml` và thử với API giả; server chưa có thì trang hiện trang lỗi kèm `request_id`.
+- **Nhật ký chỉ gồm thay đổi luật:** đề F4 yêu cầu nhật ký "mọi thay đổi". `openapi.yaml` v1.3.8 mới có lịch sử chính sách; thay đổi tài khoản và hồ sơ trẻ (US7) chưa có route nên Dashboard chưa hiện.
+- **Xóa dữ liệu chỉ có "toàn bộ":** đúng nút đề yêu cầu. Server có hỗ trợ xóa một khoảng thời gian (`range_start`, `range_end`) nhưng Dashboard không làm.
 - **Múi giờ trên Windows:** máy Windows chưa cài gói `tzdata` thì Dashboard tính "hôm nay" theo giờ Việt Nam. Trên VPS Linux không bị.
 - **Không có trang quản trị** (nhóm đã chốt): tài khoản phụ huynh do server cấp.
 

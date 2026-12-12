@@ -265,3 +265,13 @@ a.nut {
 .bang-cot th.phai, .bang-cot td.so-han { text-align: right; padding-right: 0; }
 .bang-so th, .bang-so td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #dde3ea; }
 .bang-so td:not(:first-child), .bang-so th:not(:first-child) { text-align: right; }
+
+/* Nhật ký thay đổi luật (B9f) */
+.nhat-ky p { margin: 4px 0; }
+.bang-so.bang-thay-doi td, .bang-so.bang-thay-doi th { text-align: left; }
+.bang-thay-doi td { white-space: normal; overflow-wrap: anywhere; }
+.bang-thay-doi td:first-child { width: 40%; }
+.bang-thay-doi td:not(:first-child) { width: 30%; }
+
+/* Hai khung .hop liền nhau (trang xóa dữ liệu, B9g) */
+.hop + .hop { margin-top: 16px; }

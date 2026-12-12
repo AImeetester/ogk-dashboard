@@ -1,7 +1,13 @@
-# OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids
+# OGK Dashboard - trang web dành cho phụ huynh của OpenGuard Kids (xem README.md)
 # Người viết: Nguyễn Ngọc Phương Vy
-# Đã có: B2–B9 (đăng nhập, tài khoản, hồ sơ trẻ, mã ghép, thiết bị, chính sách, luật chặn, lệnh khẩn, yêu cầu, báo cáo). Xem README.md
+# Cài thư viện:  pip install -r requirements.txt
+# Chạy thử:      python app.py   (chạy fake_api.py trước, ở một Terminal khác)
+# Server thật:   đặt biến môi trường OGK_API_GOC=https://api.openguardkids.com/api/v1
+#                (xem README.md, mục "Chạy với server thật" và "Triển khai lên VPS")
+# Chức năng: đăng nhập, tài khoản, hồ sơ trẻ, ghép thiết bị, thiết bị và lệnh khẩn, giờ dùng máy,
+#   luật chặn, duyệt yêu cầu của trẻ, báo cáo, nhật ký thay đổi luật, xóa dữ liệu của con
 # Khớp Tài liệu tích hợp API v2 + openapi.yaml (Contract Pack v1.3.8)
+# Chỉ chạy 1 tiến trình: phiên đăng nhập nằm trong bộ nhớ (cac_phien).
 
 import http.cookiejar
 import os
@@ -75,6 +81,9 @@ THONG_BAO = {
     "da_gui_UNLOCK": "Đã gửi lệnh mở khóa. Máy của con sẽ mở trong vài giây nếu đang trực tuyến.",
     "da_gui_GRANT_EXTRA_TIME": "Đã gửi lệnh cộng 15 phút cho hôm nay.",
     "lenh_khong_gui_duoc": "Không gửi được lệnh: thiết bị không còn hoạt động.",
+    "da_yeu_cau_xoa": "Đã gửi yêu cầu xóa. Server xóa dữ liệu của con, rồi gửi lệnh xóa tới từng máy; "
+                      "trạng thái từng máy ở bảng dưới.",
+    "chua_dong_y_xoa": "Hãy đánh dấu ô xác nhận trước khi xóa.",
 }
 
 NHOM_TUOI = {
@@ -1618,6 +1627,191 @@ def trang_bao_cao(request: Request, child_id: str, kieu: str = "ngay"):
         "ten_mien": ket_qua["ten_mien"].get("items", []),
         "bi_chan": list(bi_chan.values()), "tong_chan": tong,
     })
+
+
+
+# ---- Nhật ký thay đổi luật (B9f, F4): ai, lúc nào, IP nào, giá trị cũ -> mới ----
+
+VIEC_NHAT_KY = {
+    "POLICY_CREATED": "Tạo chính sách",
+    "POLICY_PUBLISHED": "Lưu thay đổi",
+    "OVERRIDE_CREATED": "Tạo luật riêng cho một máy",
+    "OVERRIDE_REMOVED": "Bỏ luật riêng của một máy",
+    "DATASET_CHANGED": "Cập nhật danh sách phân loại trang web",
+}
+NGUOI_NHAT_KY = {"PARENT": "Phụ huynh", "SYSTEM": "Hệ thống (chính sách mặc định)",
+                 "ADMIN": "Quản trị viên"}
+CHO_PHEP_CHAN = {"ALLOW": "Cho phép", "BLOCK": "Chặn"}
+
+
+def gio_cua_con(con, chuoi_iso):
+    """Thời điểm server gửi (giờ UTC) -> 'dd/mm/yyyy HH:MM' theo múi giờ của con."""
+    t = doc_gio(chuoi_iso)
+    if t is None:
+        return "—"
+    try:
+        mui = ZoneInfo(con.get("time_zone") or MUI_GIO_MAC_DINH)
+    except (ZoneInfoNotFoundError, ValueError):
+        mui = GIO_VN
+    return t.astimezone(mui).strftime("%d/%m/%Y %H:%M")
+
+
+def mo_ta_luat(loai, luat):
+    """Một luật ứng dụng / tên miền -> chữ ngắn, ví dụ 'Chặn roblox.exe'."""
+    hanh_dong = CHO_PHEP_CHAN.get(luat.get("action"), luat.get("action"))
+    if loai == "ung_dung":
+        return f"{hanh_dong} {luat.get('value')}"
+    duoi = " (cả tên miền con)" if luat.get("include_subdomains") else ""
+    return f"{hanh_dong} {hien_ten_mien(luat.get('domain'))}{duoi}"
+
+
+def so_sanh_chinh_sach(cu, moi):
+    """So 2 PolicyContent, trả danh sách (mục, cũ, mới). Mỗi mục thay đổi là một dòng.
+    cu = None: chính sách vừa được tạo. moi = None: máy bỏ luật riêng (OVERRIDE_REMOVED)."""
+    if moi is None:
+        return [("Luật riêng của máy này", "Đang dùng", "Dùng lại luật chung của con")]
+    tao_moi = cu is None
+    cu = cu or {}
+    dong = []
+
+    def them(muc, gia_tri_cu, gia_tri_moi):
+        if tao_moi:
+            dong.append((muc, "Chưa có", gia_tri_moi))
+        elif gia_tri_cu != gia_tri_moi:
+            dong.append((muc, gia_tri_cu, gia_tri_moi))
+
+    for khoa, muc in (("weekday_quota_min", "Hạn mức ngày thường"),
+                      ("weekend_quota_min", "Hạn mức cuối tuần")):
+        them(muc, gio_ngan((cu.get(khoa) or 0) * 60) if khoa in cu else None,
+             gio_ngan((moi.get(khoa) or 0) * 60))
+    gio_tuan = lambda nd: f"{gio_ngan((nd.get('schedule_slots') or '').count('1') * 1800)}/tuần"
+    if tao_moi or cu.get("schedule_slots") != moi.get("schedule_slots"):
+        them("Lịch dùng máy", gio_tuan(cu), gio_tuan(moi))
+    bat_tat = lambda b: "Bật" if b else "Tắt"
+    them("SafeSearch", bat_tat(cu.get("safesearch_enabled")), bat_tat(moi.get("safesearch_enabled")))
+
+    nhom_cu, nhom_moi = cu.get("categories") or {}, moi.get("categories") or {}
+    for khoa, ten in NHOM_NOI_DUNG.items():
+        if tao_moi and nhom_moi.get(khoa) != "BLOCK":
+            continue                    # chính sách mới: chỉ nêu nhóm bị chặn cho gọn
+        them(f"Nhóm {ten}", CHO_PHEP_CHAN.get(nhom_cu.get(khoa)), CHO_PHEP_CHAN.get(nhom_moi.get(khoa)))
+
+    # Luật ứng dụng / tên miền: so theo tập luật, mỗi luật thêm hoặc bỏ là một dòng
+    for truong, loai, muc in (("applications", "ung_dung", "Luật ứng dụng"),
+                              ("domains", "ten_mien", "Luật trang web")):
+        tap_cu = {mo_ta_luat(loai, l) for l in cu.get(truong) or []}
+        tap_moi = {mo_ta_luat(loai, l) for l in moi.get(truong) or []}
+        for l in sorted(tap_moi - tap_cu):
+            dong.append((muc, "Chưa có" if tao_moi else "—", l))
+        for l in sorted(tap_cu - tap_moi):
+            dong.append((muc, l, "Đã bỏ"))
+    return dong
+
+
+@app.get("/con/{child_id}/nhat-ky")
+def trang_nhat_ky(request: Request, child_id: str, cursor: str = ""):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+
+    params = {"limit": 20}
+    if cursor:
+        params["cursor"] = cursor[:512]
+    tra_ve = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/policy-history", params=params)
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if tra_ve.status_code == 400 and cursor:
+        # cursor hỏng (gõ tay, hoặc quá cũ): quay về trang đầu
+        return RedirectResponse(f"/con/{child_id}/nhat-ky", status_code=303)
+    if tra_ve.status_code != 200:
+        return trang_loi(request, tra_ve)
+    du_lieu = tra_ve.json()
+
+    ten_may = {}
+    if any(r.get("device_id") for r in du_lieu.get("items", [])):
+        tra_ve_tb = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/devices",
+                                      params={"status": "REMOVED"})
+        tra_ve_tb2 = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/devices")
+        for t in (tra_ve_tb, tra_ve_tb2):
+            if t.status_code == 200:
+                ten_may.update({tb["id"]: tb["name"] for tb in t.json()})
+
+    ban_ghi = []
+    for r in du_lieu.get("items", []):
+        ban_ghi.append({
+            "luc": gio_cua_con(con, r.get("occurred_at")),
+            "viec": VIEC_NHAT_KY.get(r.get("action"), r.get("action")),
+            "nguoi": NGUOI_NHAT_KY.get(r.get("actor_role"), r.get("actor_role")),
+            "ip": r.get("source_ip") or "—",
+            "may": ten_may.get(r.get("device_id"), "Máy đã gỡ") if r.get("device_id") else None,
+            "phien_ban": r.get("policy_version"),
+            "thay_doi": so_sanh_chinh_sach(r.get("previous_value"), r.get("new_value")),
+        })
+    return templates.TemplateResponse(request, "nhat_ky.html", {
+        "con": con, "ban_ghi": ban_ghi, "next_cursor": du_lieu.get("next_cursor"), "mui_gio": MUI_GIO,
+        "dang_o_trang_sau": bool(cursor),
+    })
+
+
+
+# ---- Xóa toàn bộ dữ liệu của con (B9g, F3): xóa trên server và trong bộ đệm của agent ----
+
+TRANG_THAI_XOA_SERVER = {"IN_PROGRESS": "Server đang xóa", "COMPLETED": "Server đã xóa xong"}
+TRANG_THAI_XOA_MAY = {
+    "PENDING": "Chờ máy nhận lệnh (máy đang tắt hoặc mất mạng)",
+    "DELIVERED": "Máy đã nhận lệnh, đang xóa",
+    "CONFIRMED": "Máy đã xóa xong",
+    "UNCONFIRMABLE": "Không xác nhận được (máy đã bị thu hồi hoặc gỡ)",
+}
+
+
+@app.get("/con/{child_id}/xoa-du-lieu")
+def trang_xoa_du_lieu(request: Request, child_id: str, ly_do: str = ""):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    con, tra_ve = lay_con(request, child_id)
+    if con is None:
+        return trang_loi(request, tra_ve)
+    tra_ve = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/activity-deletions",
+                               params={"limit": 10})
+    if tra_ve.status_code != 200:
+        return trang_loi(request, tra_ve)
+    ten_may = {}
+    for params in (None, {"status": "REMOVED"}):     # máy đã gỡ vẫn có thể nằm trong yêu cầu cũ
+        t = goi_api_dang_nhap(request, "GET", f"/children/{child_id}/devices", params=params)
+        if t.status_code == 200:
+            ten_may.update({tb["id"]: tb["name"] for tb in t.json()})
+    return templates.TemplateResponse(request, "xoa_du_lieu.html", {
+        "con": con, "thong_bao": THONG_BAO.get(ly_do), "cac_yc": tra_ve.json().get("items", []),
+        "ten_may": ten_may, "TT_SERVER": TRANG_THAI_XOA_SERVER, "TT_MAY": TRANG_THAI_XOA_MAY,
+        # Mỗi lần mở trang = một Idempotency-Key mới; bấm Xóa 2 lần (mạng chậm) server chỉ xóa 1 lần
+        "khoa": str(uuid.uuid4()),
+    })
+
+
+@app.post("/con/{child_id}/xoa-du-lieu")
+def xoa_du_lieu(request: Request, child_id: str, khoa: str = Form(""), xac_nhan: str = Form("")):
+    can_phu_huynh(request)
+    child_id = ma_hop_le(child_id)
+    if child_id is None:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if xac_nhan != "co":
+        return RedirectResponse(f"/con/{child_id}/xoa-du-lieu?ly_do=chua_dong_y_xoa", status_code=303)
+    khoa = ma_hop_le(khoa) or str(uuid.uuid4())
+    # Thân rỗng {} = xóa TOÀN BỘ dữ liệu hoạt động của con (đề chỉ yêu cầu nút xóa toàn bộ)
+    tra_ve = goi_api_dang_nhap(request, "POST", f"/children/{child_id}/activity-deletions",
+                               json={}, them_header={"Idempotency-Key": khoa})
+    if tra_ve.status_code == 404:
+        raise CanChuyenTrang("/con?ly_do=khong_thay_con")
+    if tra_ve.status_code not in (200, 202):      # 200 = gửi lại cùng khóa, server trả yêu cầu cũ
+        return trang_loi(request, tra_ve)
+    return RedirectResponse(f"/con/{child_id}/xoa-du-lieu?ly_do=da_yeu_cau_xoa", status_code=303)
 
 
 if __name__ == "__main__":

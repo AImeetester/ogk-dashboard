@@ -722,6 +722,17 @@ def chinh_sach_mac_dinh():
 
 
 cac_chinh_sach = {}     # child_id -> {"policy_id", "version", "content", "created_at"}
+nhat_ky_cs = []         # bản ghi PolicyAuditRecord (B9f), cũ nhất trước
+
+
+def ghi_nhat_ky_cs(child_id, cs, action, vai_tro, ip, cu, moi, email=None):
+    nhat_ky_cs.append({
+        "_child_id": child_id, "id": str(uuid.uuid4()), "action": action,
+        "policy_id": cs["policy_id"], "device_id": None, "policy_version": cs["version"],
+        "actor_user_id": TAI_KHOAN[email]["id"] if email else None,
+        "actor_role": vai_tro, "occurred_at": bay_gio(), "source_ip": ip,
+        "previous_value": cu, "new_value": moi,
+    })
 
 # Tài nguyên luôn được miễn chặn (giống server thật, cũng là tên miền giữ chỗ)
 MIEN_CHAN = [
@@ -743,6 +754,9 @@ def lay_chinh_sach(child_id):
     if child_id not in cac_chinh_sach:
         cac_chinh_sach[child_id] = {"policy_id": str(uuid.uuid4()), "version": 1,
                                     "content": chinh_sach_mac_dinh(), "created_at": bay_gio()}
+        # Chính sách mặc định do HỆ THỐNG tạo, không có IP (giống server thật)
+        ghi_nhat_ky_cs(child_id, cac_chinh_sach[child_id], "POLICY_CREATED", "SYSTEM", None,
+                       None, cac_chinh_sach[child_id]["content"])
     return cac_chinh_sach[child_id]
 
 
@@ -866,7 +880,11 @@ def luu_chinh_sach(request: Request, child_id: str, du_lieu: dict = Body(...)):
                                          "context": {"current_version": cs["version"]}}]
         return JSONResponse(status_code=409, content=noi_dung)
 
+    noi_dung_cu = cs["content"]
     cs.update(version=cs["version"] + 1, content=du_lieu["content"], created_at=bay_gio())
+    # Nhật ký: ai (phụ huynh), lúc nào, IP nào, giá trị cũ và mới (đề F4)
+    ghi_nhat_ky_cs(child_id, cs, "POLICY_PUBLISHED", "PARENT", ip_nguoi_dung(request),
+                   noi_dung_cu, cs["content"], phien["email"])
     nd = cs["content"]
     ghi_log(request, f"lưu chính sách phiên bản {cs['version']}: ngày thường "
                      f"{nd['weekday_quota_min']} phút, cuối tuần {nd['weekend_quota_min']} phút, "
@@ -878,6 +896,28 @@ def luu_chinh_sach(request: Request, child_id: str, du_lieu: dict = Body(...)):
                              for tb in cac_thiet_bi if tb["child_id"] == child_id
                              and tb["status"] == "ACTIVE"],
     })
+
+
+@app.get("/api/v1/children/{child_id}/policy-history")
+def lich_su_chinh_sach(request: Request, child_id: str, limit: int = 50, cursor: str = ""):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    if not 1 <= limit <= 100:
+        return loi_422([{"field": "limit", "issue": "OUT_OF_RANGE"}])
+    lay_chinh_sach(child_id)          # trẻ chưa có chính sách thì tạo mặc định (có bản ghi POLICY_CREATED)
+    try:
+        bat_dau = int(base64.urlsafe_b64decode(cursor.encode()).decode()) if cursor else 0
+    except ValueError:
+        return loi(400, "INVALID_CURSOR", "Invalid cursor")
+    ds = [{k: v for k, v in r.items() if not k.startswith("_")}
+          for r in reversed(nhat_ky_cs) if r["_child_id"] == child_id]     # mới nhất trước
+    trang = ds[bat_dau:bat_dau + limit]
+    ke_tiep = bat_dau + limit
+    return {"items": trang, "next_cursor": base64.urlsafe_b64encode(str(ke_tiep).encode()).decode()
+            if ke_tiep < len(ds) else None}
 
 
 # ==== Báo cáo (B9e, F3): số liệu GIẢ nhưng cố định theo (trẻ, ngày) để tải lại vẫn ra cùng số ====
@@ -1031,8 +1071,95 @@ def bao_cao_bi_chan(request: Request, child_id: str):
 
 
 def da_xoa(child_id, ngay):
-    """Ngày này của trẻ đã bị phụ huynh xóa dữ liệu chưa (phần xóa dữ liệu làm sau, tạm luôn False)."""
+    """Ngày này của trẻ đã bị phụ huynh xóa dữ liệu chưa: có yêu cầu xóa nào phủ ngày đó."""
+    for yc in cac_yeu_cau_xoa:
+        if yc["child_id"] != child_id:
+            continue
+        tu = date.fromisoformat(yc["range_start"][:10]) if yc["range_start"] else date.min
+        den = date.fromisoformat(yc["range_end"][:10]) if yc["range_end"] else \
+            date.fromisoformat(yc["created_at"][:10])
+        if tu <= ngay <= den:
+            return True
     return False
+
+
+# ==== Xóa dữ liệu hoạt động của trẻ (B9g, F3): xóa trên server + gửi lệnh xóa bộ đệm tới từng máy ====
+
+cac_yeu_cau_xoa = []     # DeletionRequest, cũ nhất trước
+
+
+def doc_thoi_diem(chuoi):
+    try:
+        return datetime.fromisoformat(chuoi.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+
+
+@app.post("/api/v1/children/{child_id}/activity-deletions")
+def tao_yeu_cau_xoa(request: Request, child_id: str, du_lieu: dict = Body(default={})):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if sai_csrf(request, phien):
+        return loi(403, "CSRF_FAILED", "CSRF token missing or invalid")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    khoa = request.headers.get("idempotency-key")
+    if not khoa:
+        return loi(400, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header required")
+    da_dung = khoa_da_dung.get((phien["email"], khoa))
+    if da_dung is not None:
+        if da_dung["than"] != du_lieu:
+            return loi(422, "IDEMPOTENCY_KEY_REUSED", "Key reused with different body")
+        ghi_log(request, f"Idempotency-Key {khoa[:8]}… đã dùng: trả lại yêu cầu xóa cũ, không xóa lần nữa")
+        return JSONResponse(status_code=200, content=da_dung["tra_ve"],
+                            headers={"Idempotent-Replayed": "true"})
+
+    # Không gửi gì = xóa toàn bộ; có khoảng thì phải đủ cả hai và range_start < range_end <= bây giờ
+    chi_tiet = [{"field": k, "issue": "UNKNOWN_FIELD"} for k in du_lieu
+                if k not in ("range_start", "range_end")]
+    tu, den = du_lieu.get("range_start"), du_lieu.get("range_end")
+    if (tu is None) != (den is None):
+        chi_tiet.append({"field": "range_end" if den is None else "range_start", "issue": "REQUIRED"})
+    elif tu is not None:
+        t1, t2 = doc_thoi_diem(tu), doc_thoi_diem(den)
+        if t1 is None or t2 is None or not t1 < t2 <= datetime.now(timezone.utc):
+            chi_tiet.append({"field": "range_end", "issue": "INVALID_RANGE"})
+    if chi_tiet:
+        return loi_422(chi_tiet)
+
+    yc = {"id": str(uuid.uuid4()), "child_id": child_id, "range_start": tu, "range_end": den,
+          "server_status": "COMPLETED", "server_completed_at": bay_gio(),   # API giả xóa xong ngay
+          "devices": [{"device_id": tb["id"], "status": "PENDING", "confirmed_at": None}
+                      for tb in cac_thiet_bi if tb["child_id"] == child_id and tb["status"] == "ACTIVE"],
+          "created_at": bay_gio()}
+    cac_yeu_cau_xoa.append(yc)
+    khoa_da_dung[(phien["email"], khoa)] = {"than": du_lieu, "tra_ve": yc}
+    ghi_log(request, f"yêu cầu xóa dữ liệu của trẻ {child_id[:8]}… ({'toàn bộ' if tu is None else 'một khoảng'}), "
+                     f"{len(yc['devices'])} máy cần xác nhận")
+    return JSONResponse(status_code=202, content=yc)
+
+
+@app.get("/api/v1/children/{child_id}/activity-deletions")
+def ds_yeu_cau_xoa(request: Request, child_id: str, limit: int = 50, cursor: str = ""):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    if tim_con(phien["email"], child_id) is None:
+        return loi(404, "NOT_FOUND", "Resource not found")
+    ds = [yc for yc in reversed(cac_yeu_cau_xoa) if yc["child_id"] == child_id]   # mới nhất trước
+    return {"items": ds[:limit], "next_cursor": None}
+
+
+@app.get("/api/v1/activity-deletions/{deletion_id}")
+def xem_yeu_cau_xoa(request: Request, deletion_id: str):
+    ma, phien = lay_phien(request)
+    if ma is None:
+        return loi(401, phien, "Not authenticated")
+    for yc in cac_yeu_cau_xoa:
+        if yc["id"] == deletion_id and tim_con(phien["email"], yc["child_id"]) is not None:
+            return yc
+    return loi(404, "NOT_FOUND", "Resource not found")
 
 
 @app.get("/api/v1/health/ready")
@@ -1107,6 +1234,18 @@ def test_bao_tri():
     global dang_bao_tri
     dang_bao_tri = not dang_bao_tri
     return {"dang_bao_tri": dang_bao_tri}
+
+
+@app.get("/test/xac-nhan-xoa")
+def test_xac_nhan_xoa():
+    # Giả lập agent trên các máy đã xóa xong bộ đệm và báo lại (PENDING/DELIVERED -> CONFIRMED)
+    so = 0
+    for yc in cac_yeu_cau_xoa:
+        for m in yc["devices"]:
+            if m["status"] in ("PENDING", "DELIVERED"):
+                m.update(status="CONFIRMED", confirmed_at=bay_gio())
+                so += 1
+    return {"so_may_da_xac_nhan": so}
 
 
 @app.get("/test/doi-online")

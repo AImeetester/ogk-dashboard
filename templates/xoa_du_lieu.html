@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Xóa dữ liệu của {{ con.display_name }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<form class="hop" method="post" action="/con/{{ con.id }}/xoa-du-lieu">
+  <h1>Xóa toàn bộ dữ liệu của {{ con.display_name }}</h1>
+
+  {% if thong_bao %}
+  <p class="thong-bao">{{ thong_bao }}</p>
+  {% endif %}
+
+  <p><strong>Sẽ bị xóa:</strong> toàn bộ dữ liệu hoạt động của con (thời gian dùng máy, ứng dụng đã mở,
+     trang web đã vào, các lần bị chặn), trên server <strong>và</strong> trong bộ nhớ đệm của phần mềm
+     trên từng máy của con. Báo cáo của bạn và màn hình "Hôm nay con đã dùng gì" của con sẽ trống.</p>
+  <p><strong>Vẫn giữ:</strong> hồ sơ của con, các máy đã ghép, giờ dùng máy và luật chặn, nhật ký thay đổi luật.</p>
+  <p class="ghi-chu">Máy đang tắt hoặc mất mạng sẽ xóa khi bật lại và kết nối mạng.</p>
+
+  <!-- Mã chống bấm 2 lần: gửi lại cùng mã thì server không xóa thêm lần nữa -->
+  <input type="hidden" name="khoa" value="{{ khoa }}">
+
+  <label class="o-tick">
+    <input type="checkbox" name="xac_nhan" value="co" required
+           data-loi-trong="Bạn cần tick vào ô này trước khi xóa.">
+    Tôi hiểu dữ liệu đã xóa không khôi phục được.
+  </label>
+
+  <button type="submit" class="nut-nguy-hiem">Xóa toàn bộ dữ liệu của con tôi</button>
+</form>
+
+<div class="hop">
+  <h2>Các lần xóa trước</h2>
+  {% if cac_yc %}
+  <ul class="danh-sach">
+    {% for yc in cac_yc %}
+    <li>
+      <p><strong>{{ ngay_vn(yc.created_at) }}</strong> ({{ cach_day(yc.created_at) }}) ·
+         {{ "Toàn bộ dữ liệu" if not yc.range_start else "Một khoảng thời gian" }} ·
+         {{ TT_SERVER.get(yc.server_status, yc.server_status) }}</p>
+      {% if yc.devices %}
+      <table class="bang-so bang-thay-doi">
+        <tr><th>Máy</th><th>Trạng thái</th></tr>
+        {% for m in yc.devices %}
+        <tr><td>{{ ten_may.get(m.device_id, "Máy đã gỡ") }}</td>
+            <td>{{ TT_MAY.get(m.status, m.status) }}{% if m.confirmed_at %} ({{ cach_day(m.confirmed_at) }}){% endif %}</td></tr>
+        {% endfor %}
+      </table>
+      {% else %}
+      <p class="ghi-chu">Lúc xóa con chưa có máy nào đang hoạt động, chỉ cần xóa trên server.</p>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <p><a href="/con/{{ con.id }}/xoa-du-lieu">Cập nhật trạng thái</a></p>
+  {% else %}
+  <p>Chưa xóa lần nào.</p>
+  {% endif %}
+</div>
+{% endblock %}

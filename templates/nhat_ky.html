@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block tieu_de %}Nhật ký thay đổi luật của {{ con.display_name }}{% endblock %}
+
+{% block noi_dung %}
+<p><a href="/con">← Hồ sơ của con</a></p>
+
+<div class="hop">
+  <h1>Nhật ký thay đổi luật của {{ con.display_name }}</h1>
+
+  <p class="ghi-chu">Mọi lần thay đổi giờ dùng máy và luật chặn đều được server ghi lại: ai đổi, lúc nào,
+     từ địa chỉ IP nào, giá trị cũ và mới. Con cũng xem được nhật ký này trên máy (không kèm IP).
+     Giờ theo múi giờ của con: {{ mui_gio.get(con.time_zone, con.time_zone) }}.</p>
+
+  {% if ban_ghi %}
+  <ul class="danh-sach nhat-ky">
+    {% for b in ban_ghi %}
+    <li>
+      <p><strong>{{ b.luc }}</strong> · {{ b.viec }}{% if b.phien_ban %} (phiên bản {{ b.phien_ban }}){% endif %}</p>
+      <p class="ghi-chu">Người đổi: {{ b.nguoi }} · IP: {{ b.ip }}{% if b.may %} · Máy: {{ b.may }}{% endif %}</p>
+      {% if b.thay_doi %}
+      <table class="bang-so bang-thay-doi">
+        <tr><th>Mục</th><th>Cũ</th><th>Mới</th></tr>
+        {% for muc, cu, moi in b.thay_doi %}
+        <tr><td>{{ muc }}</td><td>{{ cu if cu is not none else "—" }}</td><td>{{ moi if moi is not none else "—" }}</td></tr>
+        {% endfor %}
+      </table>
+      {% else %}
+      <p class="ghi-chu">Không có mục nào thay đổi (lưu lại y như cũ).</p>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>Chưa có thay đổi nào.</p>
+  {% endif %}
+
+  <p class="phan-trang">
+    {% if dang_o_trang_sau %}<a href="/con/{{ con.id }}/nhat-ky">« Mới nhất</a>{% else %}<span></span>{% endif %}
+    {% if next_cursor %}<a href="/con/{{ con.id }}/nhat-ky?cursor={{ next_cursor | urlencode }}">Cũ hơn »</a>{% endif %}
+  </p>
+</div>
+{% endblock %}
