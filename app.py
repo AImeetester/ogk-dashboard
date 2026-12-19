@@ -1209,6 +1209,7 @@ NHOM_NOI_DUNG = {
     "UNCLASSIFIED": "Chưa phân loại",
 }
 MAU_EXE = re.compile(r"^[a-z0-9 ._()-]{1,124}\.exe$")
+MAU_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 MAU_TEN_MIEN = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$")
 
 # Lỗi 422 của luật: đọc details[].issue (không dùng message)
@@ -1216,6 +1217,7 @@ LOI_LUAT = {
     "EXEMPTION_CONFLICT": "Không thể chặn trang này: đây là trang luôn được phép (xem danh sách cuối trang).",
     "DUPLICATE": "Đã có luật cho mục này rồi. Xóa luật cũ trước nếu muốn đổi.",
     "INVALID_EXE_NAME": "Tên ứng dụng phải là tên file kết thúc bằng .exe, ví dụ: game.exe.",
+    "INVALID_SHA256": "Mã SHA-256 phải gồm đúng 64 ký tự 0-9 và a-f.",
     "INVALID_HOSTNAME": "Tên miền không hợp lệ, ví dụ đúng: youtube.com.",
     "UNSUPPORTED_CHARACTER": "Lý do có ký tự không dùng được (ví dụ biểu tượng cảm xúc).",
     "LENGTH": "Lý do phải dài 1–200 ký tự.",
@@ -1352,18 +1354,25 @@ async def luu_nhom_noi_dung(request: Request, child_id: str):
 @app.post("/con/{child_id}/luat-chan/ung-dung/them")
 def them_luat_ung_dung(request: Request, child_id: str, version: int = Form(0),
                        hanh_dong: str = Form("BLOCK"), ten_exe: str = Form(""),
-                       ly_do_luat: str = Form("")):
+                       ly_do_luat: str = Form(""), kieu_luat: str = Form("EXE_NAME")):
+    """F2: luật theo tên file (EXE_NAME) hoặc theo mã SHA-256 của file (đổi tên file vẫn bị nhận ra)."""
     con, chinh_sach, loi_trang = mo_luat_chan(request, child_id)
     if loi_trang:
         return loi_trang
-    ten, ly_do = chuan_hoa_exe(ten_exe), ly_do_luat.strip()
-    cau = (None if MAU_EXE.match(ten) else LOI_LUAT["INVALID_EXE_NAME"]) or kiem_tra_ly_do(ly_do)
-    if cau is None and any(l["match_type"] == "EXE_NAME" and l["value"] == ten
+    kieu = "SHA256" if kieu_luat == "SHA256" else "EXE_NAME"
+    ly_do = ly_do_luat.strip()
+    if kieu == "SHA256":
+        ten = ten_exe.strip().lower()
+        cau = (None if MAU_SHA256.match(ten) else LOI_LUAT["INVALID_SHA256"]) or kiem_tra_ly_do(ly_do)
+    else:
+        ten = chuan_hoa_exe(ten_exe)
+        cau = (None if MAU_EXE.match(ten) else LOI_LUAT["INVALID_EXE_NAME"]) or kiem_tra_ly_do(ly_do)
+    if cau is None and any(l["match_type"] == kieu and l["value"] == ten
                            for l in chinh_sach["content"]["applications"]):
         cau = LOI_LUAT["DUPLICATE"]
     if cau:
         return trang_luat_chan(request, con, chinh_sach, loi={"ung_dung": cau})
-    luat = {"action": "ALLOW" if hanh_dong == "ALLOW" else "BLOCK", "match_type": "EXE_NAME",
+    luat = {"action": "ALLOW" if hanh_dong == "ALLOW" else "BLOCK", "match_type": kieu,
             "value": ten, "reason": ly_do}
     noi_dung = {**chinh_sach["content"],
                 "applications": chinh_sach["content"]["applications"] + [luat]}

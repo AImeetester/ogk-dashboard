@@ -77,6 +77,9 @@
   // nên chỉ bấm từng ô (bấm ô là việc của checkbox, không cần JavaScript).
   const lich = document.getElementById("lich");
   let dangKeo = false, batHayTat = true;
+  // true khi chuột vừa nhấn xuống một ô (đã bật/tắt ở pointerdown). Không dựa vào e.pointerType của cú
+  // click: Safari trên iPhone gắn nhãn "mouse" cho cú click phụ của ô tick, nên chặn nhầm cú chạm.
+  let chuotVuaBam = false;
 
   lich.addEventListener("pointerdown", (e) => {
     const o = e.target.closest(".o-lich");
@@ -86,15 +89,20 @@
     batHayTat = !hop.checked;              // ô đầu tiên đang tắt thì cả lượt kéo là bật, và ngược lại
     hop.checked = batHayTat;
     dangKeo = true;
+    chuotVuaBam = true;
   });
   lich.addEventListener("pointerover", (e) => {
     const o = e.target.closest(".o-lich");
     if (dangKeo && o) o.querySelector("input").checked = batHayTat;
   });
   document.addEventListener("pointerup", () => { dangKeo = false; });
-  // Đã xử lý ở pointerdown nên chặn cú click chuột mặc định (tránh bật rồi tắt lại ngay)
+  // Chuột đã bật/tắt ở pointerdown nên chặn cú click theo sau (tránh bật rồi tắt lại ngay).
+  // Chạm bằng tay trên điện thoại không qua pointerdown chuột, nên cú click được giữ nguyên.
   lich.addEventListener("click", (e) => {
-    if (e.target.closest(".o-lich") && e.pointerType === "mouse") e.preventDefault();
+    if (chuotVuaBam && e.target.closest(".o-lich")) {
+      e.preventDefault();
+      setTimeout(() => { chuotVuaBam = false; }, 0);
+    }
   });
 </script>
 {% endblock %}

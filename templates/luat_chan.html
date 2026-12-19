@@ -54,7 +54,10 @@
     {% for l in nd.applications %}
     <li>
       <span><span class="nhan {{ 'nhan-revoked' if l.action == 'BLOCK' else 'nhan-active' }}">
-        {{ "Chặn" if l.action == "BLOCK" else "Cho phép" }}</span> <strong>{{ l.value }}</strong></span>
+        {{ "Chặn" if l.action == "BLOCK" else "Cho phép" }}</span>
+        {% if l.match_type == "SHA256" %}<strong>Mã tệp {{ l.value[:12] }}…</strong>
+        <span class="ghi-chu">(SHA-256: đổi tên file vẫn bị nhận ra)</span>
+        {% else %}<strong>{{ l.value }}</strong>{% endif %}</span>
       <span class="ghi-chu">Lý do: {{ l.reason }}</span>
       <form method="post" action="/con/{{ con.id }}/luat-chan/ung-dung/xoa">
         <input type="hidden" name="version" value="{{ version }}">
@@ -74,8 +77,11 @@
     {% if loi.ung_dung %}<p class="loi-o">{{ loi.ung_dung }}</p>{% endif %}
     <label><input type="radio" name="hanh_dong" value="BLOCK" checked> Chặn</label>
     <label><input type="radio" name="hanh_dong" value="ALLOW"> Luôn cho phép</label>
-    <label for="ten_exe">Tên file ứng dụng</label>
-    <input id="ten_exe" name="ten_exe" required maxlength="260" placeholder="vd: game.exe">
+    <p>Nhận diện theo:</p>
+    <label><input type="radio" name="kieu_luat" value="EXE_NAME" checked> Tên file</label>
+    <label><input type="radio" name="kieu_luat" value="SHA256"> Mã SHA-256 của file (đổi tên vẫn nhận ra)</label>
+    <label for="ten_exe">Tên file ứng dụng hoặc mã SHA-256</label>
+    <input id="ten_exe" name="ten_exe" required maxlength="260" placeholder="vd: game.exe, hoặc 64 ký tự mã SHA-256">
     <label for="ly_do_ud">Lý do (con sẽ thấy)</label>
     <input id="ly_do_ud" name="ly_do_luat" required maxlength="200" placeholder="vd: Chơi game trong giờ học">
     <button type="submit">Thêm luật</button>
