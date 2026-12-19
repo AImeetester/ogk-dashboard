@@ -14,6 +14,7 @@
     <li>
       <strong>
         {% if yc.type == "ADDITIONAL_TIME" %}Xin thêm 15 phút
+        {% elif yc.type == "BLOCKED_APP" %}Báo chặn nhầm ứng dụng {{ yc.executable or "" }}
         {% else %}Báo chặn nhầm trang {{ hien_ten_mien(yc.domain or "") }}{% endif %}
       </strong>
       <span>
@@ -29,6 +30,10 @@
       {% if yc.type == "BLOCKED_SITE" and yc.status == "APPROVED" and yc.domain %}
       <span class="ghi-chu">Để con vào được trang này, hãy
         <a href="/con/{{ child_id }}/luat-chan?ten_mien={{ yc.domain | urlencode }}">thêm luật "Luôn cho phép"</a>.</span>
+      {% endif %}
+      {% if yc.type == "BLOCKED_APP" and yc.status == "APPROVED" and yc.executable %}
+      <span class="ghi-chu">Để con dùng được ứng dụng này, hãy vào
+        <a href="/con/{{ child_id }}/luat-chan">Luật chặn</a> và thêm luật cho phép {{ yc.executable }}.</span>
       {% endif %}
 
       {% if yc.status == "PENDING" %}
