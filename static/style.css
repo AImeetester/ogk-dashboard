@@ -275,3 +275,11 @@ a.nut {
 
 /* Hai khung .hop liền nhau (trang xóa dữ liệu, B9g) */
 .hop + .hop { margin-top: 16px; }
+/* Báo cáo: ngày không còn số liệu (đã xóa / quá 90 ngày) */
+.dong-mat td { color: #939fac; }
+.bang-cot td.chu-mat, .bang-so td.chu-mat { font-style: italic; text-align: center; }
+.thong-bao p { margin: 4px 0; }
+/* Xóa dữ liệu: chọn toàn bộ hay đến hết một ngày */
+.chon-pham-vi { border: 1px solid #dde3ea; border-radius: 8px; padding: 8px 12px; margin: 12px 0; }
+.chon-pham-vi legend { font-weight: 600; padding: 0 4px; }
+.o-ngay { width: auto; display: inline-block; margin: 0 4px; padding: 2px 6px; }

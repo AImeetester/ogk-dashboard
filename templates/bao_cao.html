@@ -21,7 +21,7 @@
      Con cũng xem được cùng số liệu này trên máy (biểu tượng OpenGuard Kids).</p>
 
   <h2>Thời gian dùng máy</h2>
-  {% if cot and tong_giay %}
+  {% if cot and (tong_giay or co_ngay_mat) %}
   <table class="bang-cot">
     <tr>
       <th>{{ "Tuần" if kieu == "tuan" else "Ngày" }}</th>
@@ -29,6 +29,13 @@
       {% if kieu == "ngay" %}<th class="phai">Hạn mức</th>{% endif %}
     </tr>
     {% for c in cot %}
+    {% if c.khong_co %}
+    <tr class="dong-mat">
+      <td>{{ c.nhan }}</td>
+      <td colspan="2" class="chu-mat">{{ c.khong_co }}</td>
+      {% if kieu == "ngay" %}<td class="so-han">—</td>{% endif %}
+    </tr>
+    {% else %}
     <tr title="{{ c.tung_may }}">
       <td>{{ c.nhan }}</td>
       <td class="o-cot">
@@ -41,14 +48,22 @@
       <td class="so-dung">{{ gio_ngan(c.giay) }}</td>
       {% if kieu == "ngay" %}<td class="so-han">{{ gio_ngan(c.han_muc) if c.han_muc is not none else "—" }}</td>{% endif %}
     </tr>
+    {% endif %}
     {% endfor %}
   </table>
   <p class="ghi-chu">Tổng: {{ gio_ngan(tong_giay) }}.{% if kieu == "ngay" %} Thanh xanh là thời gian đã dùng, phần xám là
      hạn mức còn lại; xanh dài hơn xám là con đã dùng quá hạn mức (ví dụ được cộng thêm giờ).{% endif %}
      Rê chuột lên một dòng để xem từng máy.</p>
   {% for g in ghi_chu %}<p class="ghi-chu">{{ g }}</p>{% endfor %}
+  {% if kieu == "ngay" %}<p class="ghi-chu">Server chỉ lưu hạn mức hiện tại, nên cột Hạn mức chỉ có ở ngày hôm nay.</p>{% endif %}
   {% else %}
   <p>Chưa có số liệu trong khoảng này (con chưa dùng máy, hoặc chưa ghép máy nào).</p>
+  {% endif %}
+
+  {% if ngay_khong_co %}
+  <div class="thong-bao">
+    {% for cau in ngay_khong_co %}<p>{{ cau }}</p>{% endfor %}
+  </div>
   {% endif %}
 
   <h2>10 ứng dụng chạy lâu nhất</h2>
@@ -86,7 +101,11 @@
   <table class="bang-so">
     <tr><th>{{ "Tuần" if kieu == "tuan" else "Ngày" }}</th><th>Ứng dụng</th><th>Trang web</th></tr>
     {% for b in bi_chan %}
+    {% if b.khong_co %}
+    <tr class="dong-mat"><td>{{ b.nhan }}</td><td colspan="2" class="chu-mat">{{ b.khong_co }}</td></tr>
+    {% else %}
     <tr><td>{{ b.nhan }}</td><td>{{ b.ung_dung }}</td><td>{{ b.trang_web }}</td></tr>
+    {% endif %}
     {% endfor %}
   </table>
   {% endif %}

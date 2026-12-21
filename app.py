@@ -14,7 +14,7 @@ import os
 import re
 import secrets
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -84,6 +84,7 @@ THONG_BAO = {
     "da_yeu_cau_xoa": "Đã gửi yêu cầu xóa. Server xóa dữ liệu của con, rồi gửi lệnh xóa tới từng máy; "
                       "trạng thái từng máy ở bảng dưới.",
     "chua_dong_y_xoa": "Hãy đánh dấu ô xác nhận trước khi xóa.",
+    "sai_ngay_xoa": "Hãy chọn một ngày hợp lệ (không sau hôm nay) để xóa dữ liệu đến hết ngày đó.",
 }
 
 NHOM_TUOI = {
@@ -1525,6 +1526,34 @@ GHI_CHU_BAO_CAO = {
         "nên tổng của các máy có thể dài hơn thanh xám.",
 }
 
+# Ngày không còn số liệu (status UNAVAILABLE, Contract Pack v1.9.0): lý do server gửi -> chữ cho phụ huynh
+LY_DO_KHONG_CO = {"DELETED": "Dữ liệu đã xóa", "RETENTION": "Quá 90 ngày, đã tự xóa"}
+GIAI_THICH_KHONG_CO = {
+    "DELETED": "dữ liệu đã bị xóa theo yêu cầu của phụ huynh",
+    "RETENTION": "quá 90 ngày nên server đã tự xóa",
+}
+
+
+def tom_tat_ngay_khong_co(cac_ngay):
+    """unavailable_days [{date, reason}] -> các câu ngắn, gộp những ngày liền nhau cùng lý do.
+    Ví dụ: '15/12 – 20/12: dữ liệu đã bị xóa theo yêu cầu của phụ huynh, không tính vào số liệu.'"""
+    doan = []      # [ngày đầu, ngày cuối, lý do]
+    for muc in sorted(cac_ngay or [], key=lambda m: m.get("date", "")):
+        try:
+            d = date.fromisoformat(muc["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ly_do = muc.get("reason")
+        if doan and doan[-1][2] == ly_do and doan[-1][1] + timedelta(days=1) == d:
+            doan[-1][1] = d
+        else:
+            doan.append([d, d, ly_do])
+    cau = []
+    for dau, cuoi, ly_do in doan:
+        khoang = f"{dau:%d/%m}" if dau == cuoi else f"{dau:%d/%m} – {cuoi:%d/%m}"
+        cau.append(f"{khoang}: {GIAI_THICH_KHONG_CO.get(ly_do, 'không còn dữ liệu')}, không tính vào số liệu.")
+    return cau
+
 
 def hom_nay_cua_con(con):
     """Ngày hôm nay theo múi giờ của con (server tính báo cáo theo ngày của con).
@@ -1607,10 +1636,13 @@ def trang_bao_cao(request: Request, child_id: str, kieu: str = "ngay"):
         han = [p.get("quota_sec") for p in r.get("per_device", []) if p.get("quota_sec") is not None]
         tung_may = [f"{ten_may.get(p.get('device_id'), 'Máy đã gỡ')}: {gio_ngan(p.get('used_sec'))}"
                     for p in r.get("per_device", [])]
+        # UNAVAILABLE: mọi ngày của dòng này không còn số liệu (đã xóa / quá 90 ngày) -> ghi chữ thay cho 0 phút
+        khong_co = (LY_DO_KHONG_CO.get(r.get("unavailable_reason"), "Không còn dữ liệu")
+                    if r.get("status") == "UNAVAILABLE" else None)
         cot.append({"nhan": nhan_cot(r["bucket_start"], kieu),
                     "giay": r.get("sum_of_devices_sec") or 0,
-                    "han_muc": han[0] if kieu == "ngay" and han else None,
-                    "tung_may": "\n".join(tung_may)})
+                    "han_muc": han[0] if kieu == "ngay" and han and not khong_co else None,
+                    "tung_may": "\n".join(tung_may), "khong_co": khong_co})
     thang_do = max([c["giay"] for c in cot] + [c["han_muc"] or 0 for c in cot] + [1])
     for c in cot:
         c["phan_tram"] = round(c["giay"] * 100 / thang_do)
@@ -1621,9 +1653,18 @@ def trang_bao_cao(request: Request, child_id: str, kieu: str = "ngay"):
     for r in ket_qua["bi_chan"].get("rows", []):
         d = date.fromisoformat(r["date"])
         khoa = (d - timedelta(days=d.weekday())).isoformat() if kieu == "tuan" else r["date"]
-        o = bi_chan.setdefault(khoa, {"nhan": nhan_cot(khoa, kieu), "ung_dung": 0, "trang_web": 0})
+        o = bi_chan.setdefault(khoa, {"nhan": nhan_cot(khoa, kieu), "ung_dung": 0, "trang_web": 0,
+                                      "so_ngay": 0, "ngay_mat": 0, "ly_do": None})
         o["ung_dung"] += r.get("blocked_app_events") or 0
         o["trang_web"] += r.get("blocked_domain_events") or 0
+        o["so_ngay"] += 1
+        if r.get("status") == "UNAVAILABLE":
+            o["ngay_mat"] += 1
+            o["ly_do"] = r.get("unavailable_reason")
+    for o in bi_chan.values():
+        # cả ngày (hoặc cả tuần) không còn số liệu -> ghi chữ thay cho số 0
+        o["khong_co"] = (LY_DO_KHONG_CO.get(o["ly_do"], "Không còn dữ liệu")
+                         if o["so_ngay"] and o["ngay_mat"] == o["so_ngay"] else None)
     tong = ket_qua["bi_chan"].get("totals") or {
         "blocked_app_events": sum(o["ung_dung"] for o in bi_chan.values()),
         "blocked_domain_events": sum(o["trang_web"] for o in bi_chan.values())}
@@ -1631,6 +1672,8 @@ def trang_bao_cao(request: Request, child_id: str, kieu: str = "ngay"):
     return templates.TemplateResponse(request, "bao_cao.html", {
         "con": con, "kieu": kieu, "tu": tu, "den": den, "cot": cot, "mui_gio": MUI_GIO,
         "tong_giay": sum(c["giay"] for c in cot),
+        "co_ngay_mat": any(c["khong_co"] for c in cot),
+        "ngay_khong_co": tom_tat_ngay_khong_co(ket_qua["thoi_luong"].get("unavailable_days")),
         "ghi_chu": [GHI_CHU_BAO_CAO.get(n, n) for n in ket_qua["thoi_luong"].get("notes", [])],
         "ung_dung": ket_qua["ung_dung"].get("items", []),
         "ten_mien": ket_qua["ten_mien"].get("items", []),
@@ -1767,7 +1810,7 @@ def trang_nhat_ky(request: Request, child_id: str, cursor: str = ""):
 
 
 
-# ---- Xóa toàn bộ dữ liệu của con (B9g, F3): xóa trên server và trong bộ đệm của agent ----
+# ---- Xóa dữ liệu của con (B9g, F3): toàn bộ, hoặc từ đầu đến hết một ngày; xóa trên server và trong bộ đệm của agent ----
 
 TRANG_THAI_XOA_SERVER = {"IN_PROGRESS": "Server đang xóa", "COMPLETED": "Server đã xóa xong"}
 TRANG_THAI_XOA_MAY = {
@@ -1776,6 +1819,43 @@ TRANG_THAI_XOA_MAY = {
     "CONFIRMED": "Máy đã xóa xong",
     "UNCONFIRMABLE": "Không xác nhận được (máy đã bị thu hồi hoặc gỡ)",
 }
+
+
+def mui_gio_cua(con):
+    try:
+        return ZoneInfo(con.get("time_zone") or MUI_GIO_MAC_DINH)
+    except (ZoneInfoNotFoundError, ValueError):
+        return GIO_VN
+
+
+def moc_het_ngay(con, chuoi_ngay):
+    """'2026-12-20' -> 23:59:59 ngày đó theo giờ của con, đổi ra UTC dạng RFC 3339 cho range_end.
+    Chọn hôm nay thì dùng 'bây giờ' (server không nhận range_end ở tương lai). Ngày sai/tương lai -> None."""
+    try:
+        d = date.fromisoformat(chuoi_ngay)
+    except (TypeError, ValueError):
+        return None
+    hom_nay = hom_nay_cua_con(con)
+    if d > hom_nay:
+        return None
+    if d == hom_nay:
+        moc = datetime.now(timezone.utc)
+    else:
+        moc = datetime.combine(d, time(23, 59, 59), tzinfo=mui_gio_cua(con)).astimezone(timezone.utc)
+    return moc.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def pham_vi_xoa(con, yc):
+    """Mô tả khoảng của một yêu cầu xóa: toàn bộ / đến hết ngày ... / một khoảng."""
+    dau, cuoi = doc_gio(yc.get("range_start")), doc_gio(yc.get("range_end"))
+    mui = mui_gio_cua(con)
+    if dau is None and cuoi is None:
+        return "Toàn bộ dữ liệu"
+    if dau is None:
+        return f"Từ đầu đến {cuoi.astimezone(mui):%H:%M %d/%m/%Y}"
+    if cuoi is None:
+        return f"Từ {dau.astimezone(mui):%H:%M %d/%m/%Y} đến lúc xóa"
+    return f"Từ {dau.astimezone(mui):%H:%M %d/%m/%Y} đến {cuoi.astimezone(mui):%H:%M %d/%m/%Y}"
 
 
 @app.get("/con/{child_id}/xoa-du-lieu")
@@ -1799,13 +1879,17 @@ def trang_xoa_du_lieu(request: Request, child_id: str, ly_do: str = ""):
     return templates.TemplateResponse(request, "xoa_du_lieu.html", {
         "con": con, "thong_bao": THONG_BAO.get(ly_do), "cac_yc": tra_ve.json().get("items", []),
         "ten_may": ten_may, "TT_SERVER": TRANG_THAI_XOA_SERVER, "TT_MAY": TRANG_THAI_XOA_MAY,
+        "pham_vi_xoa": lambda yc: pham_vi_xoa(con, yc),
+        "hom_qua": (hom_nay_cua_con(con) - timedelta(days=1)).isoformat(),
+        "hom_nay": hom_nay_cua_con(con).isoformat(),
         # Mỗi lần mở trang = một Idempotency-Key mới; bấm Xóa 2 lần (mạng chậm) server chỉ xóa 1 lần
         "khoa": str(uuid.uuid4()),
     })
 
 
 @app.post("/con/{child_id}/xoa-du-lieu")
-def xoa_du_lieu(request: Request, child_id: str, khoa: str = Form(""), xac_nhan: str = Form("")):
+def xoa_du_lieu(request: Request, child_id: str, khoa: str = Form(""), xac_nhan: str = Form(""),
+                pham_vi: str = Form("toan_bo"), den_ngay: str = Form("")):
     can_phu_huynh(request)
     child_id = ma_hop_le(child_id)
     if child_id is None:
@@ -1813,9 +1897,18 @@ def xoa_du_lieu(request: Request, child_id: str, khoa: str = Form(""), xac_nhan:
     if xac_nhan != "co":
         return RedirectResponse(f"/con/{child_id}/xoa-du-lieu?ly_do=chua_dong_y_xoa", status_code=303)
     khoa = ma_hop_le(khoa) or str(uuid.uuid4())
-    # Thân rỗng {} = xóa TOÀN BỘ dữ liệu hoạt động của con (đề chỉ yêu cầu nút xóa toàn bộ)
+    # Thân rỗng {} = xóa TOÀN BỘ. Chỉ range_end = xóa từ đầu tới mốc đó (Contract Pack: DeletionRequestCreate).
+    than = {}
+    if pham_vi == "den_ngay":
+        con, tra_ve = lay_con(request, child_id)
+        if con is None:
+            return trang_loi(request, tra_ve)
+        moc = moc_het_ngay(con, den_ngay)
+        if moc is None:
+            return RedirectResponse(f"/con/{child_id}/xoa-du-lieu?ly_do=sai_ngay_xoa", status_code=303)
+        than = {"range_end": moc}
     tra_ve = goi_api_dang_nhap(request, "POST", f"/children/{child_id}/activity-deletions",
-                               json={}, them_header={"Idempotency-Key": khoa})
+                               json=than, them_header={"Idempotency-Key": khoa})
     if tra_ve.status_code == 404:
         raise CanChuyenTrang("/con?ly_do=khong_thay_con")
     if tra_ve.status_code not in (200, 202):      # 200 = gửi lại cùng khóa, server trả yêu cầu cũ

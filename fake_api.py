@@ -999,11 +999,16 @@ def bao_cao_thoi_luong(request: Request, child_id: str):
     rows = []
     if period == "daily":
         for ngay in cac_ngay(tu, den):
-            han = (nd["weekend_quota_min"] if ngay.weekday() >= 5 else nd["weekday_quota_min"]) * 60
+            # giống server: chỉ hôm nay có quota_sec (server không lưu lịch sử hạn mức)
+            han = ((nd["weekend_quota_min"] if ngay.weekday() >= 5 else nd["weekday_quota_min"]) * 60
+                   if ngay == date.today() else None)
             per = [{"device_id": tb["id"], "used_sec": phut_dung(child_id, tb["id"], ngay),
                     "quota_sec": han} for tb in may]
-            rows.append({"bucket_start": ngay.isoformat(), "per_device": per,
-                         "sum_of_devices_sec": sum(p["used_sec"] for p in per)})
+            ly_do = ly_do_khong_co(child_id, ngay)
+            tong = sum(p["used_sec"] for p in per)
+            rows.append({"bucket_start": ngay.isoformat(), "per_device": per, "sum_of_devices_sec": tong,
+                         "status": "UNAVAILABLE" if ly_do else ("DATA" if tong else "EMPTY"),
+                         "unavailable_reason": ly_do, "days_in_range": 1})
     else:   # weekly: mỗi dòng bắt đầu từ thứ Hai, chỉ cộng các ngày nằm trong [from, to]
         dau = tu - timedelta(days=tu.weekday())
         while dau <= den:
@@ -1011,12 +1016,18 @@ def bao_cao_thoi_luong(request: Request, child_id: str):
             per = [{"device_id": tb["id"],
                     "used_sec": sum(phut_dung(child_id, tb["id"], d) for d in ngay_tuan),
                     "quota_sec": None} for tb in may]
-            rows.append({"bucket_start": dau.isoformat(), "per_device": per,
-                         "sum_of_devices_sec": sum(p["used_sec"] for p in per)})
+            ly_do = [ly_do_khong_co(child_id, d) for d in ngay_tuan]
+            tong = sum(p["used_sec"] for p in per)
+            mat_het = all(ly_do)
+            rows.append({"bucket_start": dau.isoformat(), "per_device": per, "sum_of_devices_sec": tong,
+                         "status": "UNAVAILABLE" if mat_het else ("DATA" if tong else "EMPTY"),
+                         "unavailable_reason": ("RETENTION" if "RETENTION" in ly_do else "DELETED") if mat_het else None,
+                         "days_in_range": len(ngay_tuan)})
             dau += timedelta(days=7)
     return {"child_id": child_id, "period": period, "from": tu.isoformat(), "to": den.isoformat(),
             "time_zone": con["time_zone"], "rows": rows,
-            "notes": ["SUM_COUNTS_SIMULTANEOUS_USE_TWICE"] if len(may) > 1 else []}
+            "notes": ["SUM_COUNTS_SIMULTANEOUS_USE_TWICE"] if len(may) > 1 else [],
+            "unavailable_days": ngay_khong_co(child_id, tu, den)}
 
 
 def cong_theo_ten(child_id, tu, den, danh_sach, loai, he_so):
@@ -1040,7 +1051,8 @@ def bao_cao_ung_dung(request: Request, child_id: str):
     top = cong_theo_ten(child_id, tu, den, UNG_DUNG_MAU, "app", 3600)
     return {"metric": "APPLICATION_RUNNING_TIME_SEC",
             "items": [{"application": ten, "running_time_sec": so,
-                       "launches": max(1, so // 1500)} for ten, so in top]}
+                       "launches": max(1, so // 1500)} for ten, so in top],
+            "unavailable_days": ngay_khong_co(child_id, tu, den)}
 
 
 @app.get("/api/v1/children/{child_id}/reports/top-domains")
@@ -1050,7 +1062,8 @@ def bao_cao_ten_mien(request: Request, child_id: str):
         return loi_
     top = cong_theo_ten(child_id, tu, den, TEN_MIEN_MAU, "dns", 60)
     return {"metric": "DNS_LOOKUP_COUNT",
-            "items": [{"domain": ten, "lookups": so} for ten, so in top]}
+            "items": [{"domain": ten, "lookups": so} for ten, so in top],
+            "unavailable_days": ngay_khong_co(child_id, tu, den)}
 
 
 @app.get("/api/v1/children/{child_id}/reports/blocked-counts")
@@ -1061,13 +1074,28 @@ def bao_cao_bi_chan(request: Request, child_id: str):
     co_may = bool(may_cua_con(child_id))
     rows = []
     for ngay in cac_ngay(tu, den):
-        co_so = co_may and ngay <= date.today() and not da_xoa(child_id, ngay)
-        rows.append({"date": ngay.isoformat(),
-                     "blocked_app_events": int(so_gia("ca", child_id, ngay) * 5) if co_so else 0,
-                     "blocked_domain_events": int(so_gia("cd", child_id, ngay) * 9) if co_so else 0})
-    return {"rows": rows, "totals": {
+        ly_do = ly_do_khong_co(child_id, ngay)
+        co_so = co_may and ngay <= date.today() and not ly_do
+        a = int(so_gia("ca", child_id, ngay) * 5) if co_so else 0
+        b = int(so_gia("cd", child_id, ngay) * 9) if co_so else 0
+        rows.append({"date": ngay.isoformat(), "blocked_app_events": a, "blocked_domain_events": b,
+                     "status": "UNAVAILABLE" if ly_do else ("DATA" if a or b else "EMPTY"),
+                     "unavailable_reason": ly_do})
+    return {"rows": rows, "unavailable_days": ngay_khong_co(child_id, tu, den), "totals": {
         "blocked_app_events": sum(r["blocked_app_events"] for r in rows),
         "blocked_domain_events": sum(r["blocked_domain_events"] for r in rows)}}
+
+
+def ly_do_khong_co(child_id, ngay):
+    """Giống server (Contract Pack v1.9.0): 'RETENTION' nếu quá 90 ngày, 'DELETED' nếu đã xóa, None nếu còn."""
+    if ngay < date.today() - timedelta(days=90):
+        return "RETENTION"
+    return "DELETED" if da_xoa(child_id, ngay) else None
+
+
+def ngay_khong_co(child_id, tu, den):
+    return [{"date": d.isoformat(), "reason": ly_do_khong_co(child_id, d)}
+            for d in cac_ngay(tu, den) if ly_do_khong_co(child_id, d)]
 
 
 def da_xoa(child_id, ngay):
@@ -1115,16 +1143,21 @@ def tao_yeu_cau_xoa(request: Request, child_id: str, du_lieu: dict = Body(defaul
         return JSONResponse(status_code=200, content=da_dung["tra_ve"],
                             headers={"Idempotent-Replayed": "true"})
 
-    # Không gửi gì = xóa toàn bộ; có khoảng thì phải đủ cả hai và range_start < range_end <= bây giờ
+    # Giống server (DeletionRequestCreate): không gửi gì = xóa toàn bộ; chỉ range_end = từ đầu tới mốc đó;
+    # chỉ range_start = từ mốc đó tới bây giờ; range_end được sớm hơn đồng hồ server tối đa 5 phút
     chi_tiet = [{"field": k, "issue": "UNKNOWN_FIELD"} for k in du_lieu
                 if k not in ("range_start", "range_end")]
     tu, den = du_lieu.get("range_start"), du_lieu.get("range_end")
-    if (tu is None) != (den is None):
-        chi_tiet.append({"field": "range_end" if den is None else "range_start", "issue": "REQUIRED"})
-    elif tu is not None:
-        t1, t2 = doc_thoi_diem(tu), doc_thoi_diem(den)
-        if t1 is None or t2 is None or not t1 < t2 <= datetime.now(timezone.utc):
-            chi_tiet.append({"field": "range_end", "issue": "INVALID_RANGE"})
+    bay_gio_utc = datetime.now(timezone.utc)
+    t1 = doc_thoi_diem(tu) if tu is not None else None
+    t2 = doc_thoi_diem(den) if den is not None else None
+    if (tu is not None and t1 is None) or (den is not None and t2 is None):
+        chi_tiet.append({"field": "range_start" if t1 is None and tu is not None else "range_end",
+                         "issue": "INVALID_FORMAT"})
+    elif t2 is not None and t2 > bay_gio_utc + timedelta(minutes=5):
+        chi_tiet.append({"field": "range_end", "issue": "IN_FUTURE"})
+    elif t1 is not None and t1 >= (t2 or bay_gio_utc):
+        chi_tiet.append({"field": "range_start", "issue": "INVALID_RANGE"})
     if chi_tiet:
         return loi_422(chi_tiet)
 
