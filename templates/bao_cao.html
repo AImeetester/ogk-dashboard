@@ -66,7 +66,7 @@
   </div>
   {% endif %}
 
-  <h2>10 ứng dụng chạy lâu nhất</h2>
+  <h2>Ứng dụng chạy lâu nhất</h2>
   {% if ung_dung %}
   <table class="bang-so">
     <tr><th>Ứng dụng</th><th>Thời gian chạy</th><th>Số lần mở</th></tr>
@@ -74,10 +74,27 @@
     <tr><td>{{ u.application }}</td><td>{{ gio_ngan(u.running_time_sec) }}</td><td>{{ u.launches or 0 }}</td></tr>
     {% endfor %}
   </table>
+  {% elif not tien_trinh_nen and not tray %}
+  <p>Chưa có số liệu.</p>
+  {% else %}
+  <p>Trong 10 mục server trả về không có ứng dụng nào con tự mở.</p>
+  {% endif %}
   <p class="ghi-chu">Đây là thời gian ứng dụng <strong>đang chạy</strong>, không phải thời gian con nhìn màn hình.
      Nhiều ứng dụng có thể chạy cùng lúc, nên cộng lại có thể nhiều hơn thời gian dùng máy.</p>
-  {% else %}
-  <p>Chưa có số liệu.</p>
+  {% if tray %}
+  <p class="ghi-chu">Biểu tượng OpenGuard Kids (Tray) đã chạy {{ gio_ngan(tray.running_time_sec) }},
+     khởi động {{ tray.launches or 0 }} lần. Mỗi lần Tray tắt hoặc mở (kể cả khi con đăng xuất, khóa máy)
+     đều được ghi để bạn biết.</p>
+  {% endif %}
+  {% if tien_trinh_nen %}
+  <details class="ghi-chu">
+    <summary>Tiến trình nền của Windows và driver ({{ tien_trinh_nen | length }} mục): chạy suốt phiên dù con không mở</summary>
+    <table class="bang-so dong-mat">
+      {% for u in tien_trinh_nen %}
+      <tr><td>{{ u.application }}</td><td>{{ gio_ngan(u.running_time_sec) }}</td><td>{{ u.launches or 0 }}</td></tr>
+      {% endfor %}
+    </table>
+  </details>
   {% endif %}
 
   <h2>10 trang web vào nhiều nhất</h2>

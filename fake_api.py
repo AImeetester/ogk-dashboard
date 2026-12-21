@@ -923,7 +923,9 @@ def lich_su_chinh_sach(request: Request, child_id: str, limit: int = 50, cursor:
 # ==== Báo cáo (B9e, F3): số liệu GIẢ nhưng cố định theo (trẻ, ngày) để tải lại vẫn ra cùng số ====
 
 UNG_DUNG_MAU = ["chrome.exe", "minecraft.exe", "word.exe", "scratch.exe", "zoom.exe", "roblox.exe",
-                "msedge.exe", "excel.exe", "teams.exe", "spotify.exe", "geogebra.exe", "notepad.exe"]
+                "msedge.exe", "excel.exe", "teams.exe", "spotify.exe", "geogebra.exe", "notepad.exe",
+                # giống máy thật: agent ghi cả Tray (ogktray.exe) và vài tiến trình nền, driver
+                "ogktray.exe", "rtkauduservice64.exe", "brlogrx.exe"]
 TEN_MIEN_MAU = ["youtube.com", "google.com", "wikipedia.org", "olm.vn", "scratch.mit.edu",
                 "facebook.com", "hocmai.vn", "tiktok.com", "zing.vn", "khanacademy.org", "roblox.com",
                 "github.com"]

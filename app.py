@@ -1526,6 +1526,50 @@ GHI_CHU_BAO_CAO = {
         "nên tổng của các máy có thể dài hơn thanh xám.",
 }
 
+# Báo cáo ứng dụng: tách 3 nhóm để phụ huynh đọc đúng (không bỏ dòng nào).
+# - TRAY_EXE: agent ghi app_start/app_stop cho chính biểu tượng OGK để phụ huynh biết khi Tray bị tắt
+#   (lược đồ sự kiện của đề không có loại "Tray tắt").
+# - TIEN_TRINH_NEN: tiến trình nền của Windows, driver, công cụ hệ thống: chạy suốt phiên dù con không mở.
+#   Gồm danh sách agent đã bỏ từ lần 22 (BACKGROUND_EXE của ogk-service) và các tên đo thêm trên máy thật 21/12.
+TRAY_EXE = "ogktray.exe"
+TIEN_TRINH_NEN = {
+    "ogkagentservice.exe", "explorer.exe", "svchost.exe", "runtimebroker.exe", "sihost.exe", "ctfmon.exe",
+    "fontdrvhost.exe", "conhost.exe", "dllhost.exe", "taskhostw.exe", "backgroundtaskhost.exe",
+    "textinputhost.exe", "smartscreen.exe", "securityhealthsystray.exe", "applicationframehost.exe",
+    "widgets.exe", "widgetservice.exe", "widgetboard.exe", "useroobebroker.exe", "searchprotocolhost.exe",
+    "searchfilterhost.exe", "searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe", "shellhost.exe", "lockapp.exe", "msedgewebview2.exe", "crashpad_handler.exe",
+    "phoneexperiencehost.exe", "audiodg.exe", "wmiprvse.exe", "onedrive.exe", "onedrivestandaloneupdater.exe",
+    "onedrive.sync.service.exe", "onedrivelauncher.exe", "defendersessionhelper.exe", "ipf_helper.exe",
+    "crossdeviceservice.exe", "crossdeviceresume.exe", "microsoftstartfeedprovider.exe", "copilotapphost.exe",
+    "copilotapp.exe", "copilotapp_proxy.exe", "windowspackagemanagerserver.exe", "softlandingtask.exe",
+    "userinit.exe", "identity_helper.exe", "nissrv.exe", "securityhealthhost.exe", "dataexchangehost.exe",
+    "ai.exe", "runonce.exe", "rundll32.exe", "pickerhost.exe", "opushutil.exe", "devicecensus.exe",
+    "platform_experiences_helper.exe", "systemsettingsbroker.exe", "bdeuisrv.exe", "storedesktopextension.exe",
+    "gamebarpresencewriter.exe", "gamebarftserver.exe", "microsoftedgeupdate.exe", "filecoauth.exe",
+    "sdxhelper.exe", "esrv.exe", "logi_download_assistant.exe",
+    # driver và phần mềm đi kèm máy (Realtek, Brother, Intel, Asus)
+    "rtkauduservice64.exe", "rtkuwp.exe", "brctrlcntr.exe", "brlogrx.exe", "brccuxsys.exe", "brccboot.exe",
+    "brstmonw.exe", "intelgraphicssoftware.exe", "intelgraphicssoftware.overlay.exe",
+    "asusoptimizationstartuptask.exe", "asussoftwaremanageragent.exe", "asusswitch.exe", "asussplendid.exe",
+    "asushotkey.exe",
+}
+
+
+def chia_ung_dung(items):
+    """Top ứng dụng server trả -> (ứng dụng, tiến trình nền, dòng của Tray hoặc None)."""
+    ung_dung, nen, tray = [], [], None
+    for u in items or []:
+        ten = (u.get("application") or "").lower()
+        if ten == TRAY_EXE:
+            tray = u
+        elif ten in TIEN_TRINH_NEN:
+            nen.append(u)
+        else:
+            ung_dung.append(u)
+    return ung_dung, nen, tray
+
+
 # Ngày không còn số liệu (status UNAVAILABLE, Contract Pack v1.9.0): lý do server gửi -> chữ cho phụ huynh
 LY_DO_KHONG_CO = {"DELETED": "Dữ liệu đã xóa", "RETENTION": "Quá 90 ngày, đã tự xóa"}
 GIAI_THICH_KHONG_CO = {
@@ -1675,7 +1719,7 @@ def trang_bao_cao(request: Request, child_id: str, kieu: str = "ngay"):
         "co_ngay_mat": any(c["khong_co"] for c in cot),
         "ngay_khong_co": tom_tat_ngay_khong_co(ket_qua["thoi_luong"].get("unavailable_days")),
         "ghi_chu": [GHI_CHU_BAO_CAO.get(n, n) for n in ket_qua["thoi_luong"].get("notes", [])],
-        "ung_dung": ket_qua["ung_dung"].get("items", []),
+        **dict(zip(("ung_dung", "tien_trinh_nen", "tray"), chia_ung_dung(ket_qua["ung_dung"].get("items", [])))),
         "ten_mien": ket_qua["ten_mien"].get("items", []),
         "bi_chan": list(bi_chan.values()), "tong_chan": tong,
     })
